@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Linking, Modal, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Linking, TextInput, Alert } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,6 +10,13 @@ import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton, RowIcon } from '../../components/ui';
+import { openDoc } from '../../utils/docs';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { deleteWithUndo } from '../../utils/deleteUndo';
+import { useListView } from '../../components/ListTools';
 
 export default function ContentScreen() {
   const { user } = useAuth();
@@ -35,15 +42,13 @@ export default function ContentScreen() {
   const fetchContent = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/content' : '/teacher/materials';
-      const response = await client.get(endpoint);
-      setData(response.data);
+      await swrGet(endpoint, (d: any) => { setData(d); setLoading(false); });
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch content', err);
@@ -73,7 +78,7 @@ export default function ContentScreen() {
 
   const handleSaveMaterial = async () => {
     if (!subject || (!editingMaterial && !link && !materialFile)) {
-      Alert.alert('Error', 'Subject and either a Link or a File are required.');
+      notify('Error', 'Subject and either a Link or a File are required.');
       return;
     }
 
@@ -98,26 +103,26 @@ export default function ContentScreen() {
         await client.put(`/teacher/materials/${editingMaterial._id}`, formData, {
           headers: { 'Content-Type': 'multipart/form-data' }
         });
-        Alert.alert('Success', 'Study material updated!');
+        notify('Success', 'Study material updated!');
       } else {
         await client.post('/teacher/materials', formData, {
           headers: { 'Content-Type': 'multipart/form-data' }
         });
-        Alert.alert('Success', 'Study material shared successfully!');
+        notify('Success', 'Study material shared successfully!');
       }
       setShowModal(false);
       resetForm();
       setRefreshing(true);
       fetchContent();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.message || err.response?.data?.error || 'Failed to save study material');
+      notify('Error', err.response?.data?.message || err.response?.data?.error || 'Failed to save study material');
     } finally {
       setSaving(false);
     }
   };
 
   const handleRepostMaterial = (material: any) => {
-    Alert.alert(
+    notify(
       'Repost to current year',
       `Copy "${material.subject}" into the matching batch of the current academic year?`,
       [
@@ -125,38 +130,37 @@ export default function ContentScreen() {
         { text: 'Repost', onPress: async () => {
           try {
             const res = await client.post(`/teacher/materials/repost-single/${material._id}`);
-            Alert.alert('Success', res.data?.message || 'Material reposted.');
+            notify('Success', res.data?.message || 'Material reposted.');
             setRefreshing(true);
             fetchContent();
           } catch (err: any) {
-            Alert.alert('Error', err.response?.data?.message || 'Failed to repost material.');
+            notify('Error', err.response?.data?.message || 'Failed to repost material.');
           }
         }}
       ]
     );
   };
 
-  const handleDeleteMaterial = async (id: string) => {
-    Alert.alert('Confirm Delete', 'Are you sure you want to delete this material?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: async () => {
-        try {
-          await client.delete(`/teacher/materials/${id}`);
-          setRefreshing(true);
-          fetchContent();
-        } catch (err) {
-          Alert.alert('Error', 'Failed to delete material');
-        }
-      }}
-    ]);
+  const handleDeleteMaterial = (id: string) => {
+    const m = (data?.materials || []).find((x: any) => x._id === id);
+    const prev = data;
+    deleteWithUndo({
+      kind: 'material', name: `${m?.subject || 'Material'}${m?.materialType ? ' (' + m.materialType + ')' : ''}`,
+      remove: () => setData({ ...data, materials: (data?.materials || []).filter((x: any) => x._id !== id) }),
+      restore: () => setData(prev),
+      commit: () => client.delete(`/teacher/materials/${id}`),
+      after: () => fetchContent(),
+    });
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
-
   const allMaterials = data?.materials || [];
-  const materials = user?.role === 'teacher' && selectedBatch
+  const batchMaterials = user?.role === 'teacher' && selectedBatch
     ? allMaterials.filter((m: any) => typeof m.batch === 'object' ? m.batch._id === selectedBatch : m.batch === selectedBatch)
     : allMaterials;
+  const list = useListView(batchMaterials, { text: (m: any) => `${m.subject || ''} ${m.title || ''} ${m.materialType || ''}`, name: (m: any) => m.subject || m.title || '', date: (m: any) => m.createdAt }, ['newest', 'name', 'oldest'], 'Search materials');
+  const materials = list.rows;
+
+  if (loading) return <ScreenSkeleton />;
 
   const getFileIcon = (filename: string): string => {
     if (!filename) return 'link-outline';
@@ -185,18 +189,18 @@ export default function ContentScreen() {
         
         {/* Teacher Banner */}
         {user?.role === 'teacher' ? (
-          <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.teacherBanner}>
+          <View style={styles.teacherBanner}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.teacherBannerTitle}>Study Materials</Text>
-              <Text style={styles.teacherBannerSub}>Share resources & links</Text>
+              <Text style={[styles.teacherBannerTitle, { color: colors.fg }]}>Study Materials</Text>
+              <Text style={[styles.teacherBannerSub, { color: colors.fdd }]}>Share resources & links</Text>
             </View>
-            <TouchableOpacity onPress={() => { resetForm(); setShowModal(true); }} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
+            <TouchableOpacity accessibilityRole="button" onPress={() => { resetForm(); setShowModal(true); }} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
               <Ionicons name="add" size={24} color={colors.pm} />
             </TouchableOpacity>
-          </LinearGradient>
+          </View>
         ) : (
           <GlassCard style={[styles.glassCard, { margin: 16, marginTop: 16 }]}>
-            <Text style={[styles.sectionTitle, { color: colors.fg }]}>📚 Study Materials</Text>
+            <Text style={[styles.sectionTitle, { color: colors.fg }]}>Study Materials</Text>
             <Text style={[styles.metaText, { color: colors.fdd }]}>{materials.length} resources available</Text>
           </GlassCard>
         )}
@@ -205,7 +209,7 @@ export default function ContentScreen() {
         {user?.role === 'teacher' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
             {batches.map((batch) => (
-              <TouchableOpacity
+              <TouchableOpacity accessibilityRole="button"
                 key={batch._id}
                 onPress={() => setSelectedBatch(batch._id)}
                 style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === batch._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}
@@ -218,21 +222,20 @@ export default function ContentScreen() {
           </ScrollView>
         )}
 
-        {materials.length === 0 ? (
+        {list.tools}
+        {list.none}
+        {materials.length === 0 && batchMaterials.length > 0 ? null : materials.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Text style={{ fontSize: 48 }}>📚</Text>
+            <Ionicons name="library-outline" size={48} color={colors.pt} />
             <Text style={[styles.emptyText, { color: colors.fdd }]}>No study materials available yet.</Text>
           </View>
         ) : (
           materials.map((material: any, index: number) => (
-            <TouchableOpacity key={index} activeOpacity={0.7}
+            <TouchableOpacity accessibilityRole="button" key={index} activeOpacity={0.7}
               style={styles.materialCard}
               onPress={() => {
-                if (material.fileUrl || material.filePath) {
-                  openSafeUrl(material.fileUrl || material.filePath);
-                } else if (material.link) {
-                  openSafeUrl(material.link);
-                }
+                const target = material.fileUrl || material.filePath || material.url || material.link;
+                if (!openDoc(target, material.subject || material.title || 'Study material')) openSafeUrl(target);
               }}
             >
               <GlassCard style={styles.materialCard}>
@@ -246,15 +249,9 @@ export default function ContentScreen() {
                 </View>
                 {user?.role === 'teacher' ? (
                   <View style={{ flexDirection: 'row' }}>
-                    <TouchableOpacity onPress={() => openEditModal(material)} style={{ padding: 8 }}>
-                      <Ionicons name="pencil" size={19} color={colors.p} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleRepostMaterial(material)} style={{ padding: 8 }}>
-                      <Ionicons name="refresh-circle-outline" size={21} color={colors.pm} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleDeleteMaterial(material._id)} style={{ padding: 8 }}>
-                      <Ionicons name="trash" size={19} color={colors.rt} />
-                    </TouchableOpacity>
+                    <RowIcon name="pencil" size={19} color={colors.p} label="Edit" onPress={() => openEditModal(material)} />
+                    <RowIcon name="refresh-circle-outline" size={21} color={colors.pm} label="Repost to this year" onPress={() => handleRepostMaterial(material)} />
+                    <RowIcon name="trash" size={19} color={colors.rt} label="Delete" onPress={() => handleDeleteMaterial(material._id)} />
                   </View>
                 ) : (
                   <Ionicons name="open-outline" size={20} color={colors.fdd} />
@@ -271,9 +268,7 @@ export default function ContentScreen() {
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>{editingMaterial ? 'Edit Resource' : 'Share Resource'}</Text>
-                <TouchableOpacity onPress={() => setShowModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
+                <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
               </View>
 
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>SUBJECT / TOPIC</Text>
@@ -282,7 +277,7 @@ export default function ContentScreen() {
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>MATERIAL TYPE</Text>
               <View style={styles.typeRow}>
                 {['Note', 'Assignment', 'Video', 'Other'].map(t => (
-                  <TouchableOpacity key={t} onPress={() => setMaterialType(t)}
+                  <TouchableOpacity accessibilityRole="button" key={t} onPress={() => setMaterialType(t)}
                     style={[styles.typePill, { backgroundColor: colors.bgc, borderColor: colors.b }, materialType === t && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                     <Text style={[styles.typePillText, { color: colors.fdd }, materialType === t && { color: '#fff' }]}>{t}</Text>
                   </TouchableOpacity>
@@ -293,7 +288,7 @@ export default function ContentScreen() {
                 {editingMaterial ? 'REPLACE FILE/LINK (Optional — leave empty to keep current)' : 'RESOURCE LINK OR FILE UPLOAD'}
               </Text>
               
-              <TouchableOpacity onPress={async () => {
+              <TouchableOpacity accessibilityRole="button" onPress={async () => {
                 try {
                   const res = await DocumentPicker.getDocumentAsync({});
                   if (!res.canceled) setMaterialFile(res.assets[0]);
@@ -351,9 +346,9 @@ const styles = StyleSheet.create({
   materialDate: { fontFamily: 'SpaceMono_400Regular', fontSize: 10, marginTop: 2 },
 
   // Teacher specific
-  teacherBanner: { margin: 16, borderRadius: 20, padding: 24, marginBottom: 16, flexDirection: 'row', alignItems: 'center' },
-  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, color: '#fff' },
-  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 8, letterSpacing: 1 },
+  teacherBanner: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, flexDirection: 'row', alignItems: 'center' },
+  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, },
+  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 10, marginTop: 4, letterSpacing: 1.2, textTransform: 'uppercase' },
   addBtn: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   batchPill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, marginHorizontal: 4 },
   batchPillText: { fontFamily: 'SpaceMono_400Regular', fontSize: 12 },

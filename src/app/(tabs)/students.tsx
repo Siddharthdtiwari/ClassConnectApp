@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Modal, TextInput, Alert, Image, Linking } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert, Image, Linking } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -12,8 +12,18 @@ import GlassInput from '../../components/GlassInput';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { ScreenHeader, IconButton, HeaderButton, ScreenSkeleton, RowIcon, ActionRow } from '../../components/ui';
+import { swrGet } from '../../api/cache';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { deleteWithUndo } from '../../utils/deleteUndo';
+import { useListView } from '../../components/ListTools';
+import { FormSheet, FormSection, FieldLabel } from '../../components/FormSheet';
+import { useRouter } from 'expo-router';
+import { webLoginUrl } from '../../brand';
 
 export default function StudentsScreen() {
+  const router = useRouter();
   const { user } = useAuth();
   const [data, setData] = useState<any>(null);
   const [batches, setBatches] = useState<any[]>([]);
@@ -43,16 +53,13 @@ export default function StudentsScreen() {
 
   const fetchStudents = async () => {
     try {
-      const [studentsRes, batchesRes] = await Promise.all([
-        client.get('/teacher/students'),
-        client.get('/teacher/batches')
+      await Promise.all([
+        swrGet('/teacher/students', (d: any) => { setData(d.students || []); setLoading(false); }),
+        swrGet('/teacher/batches', (b: any) => {
+          setBatches(b.batches || []);
+          if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+        }, 30000),
       ]);
-      setData(studentsRes.data.students || []);
-      setBatches(batchesRes.data.batches || []);
-      
-      if (batchesRes.data.batches?.length > 0 && !selectedBatch) {
-        setSelectedBatch(batchesRes.data.batches[0]._id);
-      }
     } catch (err) {
       console.error('Failed to fetch students', err);
     } finally { setLoading(false); setRefreshing(false); }
@@ -61,12 +68,12 @@ export default function StudentsScreen() {
   useEffect(() => { fetchStudents(); }, []);
 
   const handleSaveStudent = async () => {
-    if (!studentId || !studentName || !mobileNo || (!isEditing && !password)) {
-      Alert.alert('Error', 'ID, Name, Mobile, and Password are required.');
+    if (!studentId.trim() || !studentName.trim() || !mobileNo.trim()) {
+      notify('Missing details', 'Name, student ID and mobile number are required.');
       return;
     }
     if (!selectedBatch) {
-      Alert.alert('Error', 'Please select a batch first.');
+      notify('Error', 'Please select a batch first.');
       return;
     }
 
@@ -81,7 +88,7 @@ export default function StudentsScreen() {
           monthlyFee: Number(monthlyFee) || 0,
           ...(password.trim() ? { password: password.trim() } : {})
         });
-        Alert.alert('Success', 'Student updated successfully!');
+        notify('Success', 'Student updated successfully!');
       } else {
         await client.post('/teacher/students', {
           batchId: selectedBatch,
@@ -92,7 +99,7 @@ export default function StudentsScreen() {
           mobileNo,
           monthlyFee: Number(monthlyFee) || 0
         });
-        Alert.alert('Success', 'Student added successfully!');
+        notify('Success', 'Student added successfully!');
       }
       
       setShowModal(false);
@@ -100,7 +107,7 @@ export default function StudentsScreen() {
       setRefreshing(true);
       fetchStudents();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save student');
+      notify('Error', err.response?.data?.error || 'Failed to save student');
     } finally {
       setSaving(false);
     }
@@ -108,7 +115,7 @@ export default function StudentsScreen() {
 
   const handleBulkImport = async () => {
     if (!selectedBatch) {
-      Alert.alert('Error', 'Select the batch to import students into first.');
+      notify('Error', 'Select the batch to import students into first.');
       return;
     }
     try {
@@ -133,30 +140,30 @@ export default function StudentsScreen() {
       })).filter((r) => r.studentName && r.studentId && r.mobileNo);
 
       if (rows.length === 0) {
-        Alert.alert('Nothing to import', 'No valid rows found. The CSV needs studentName, studentId and mobileNo columns.');
+        notify('Nothing to import', 'No valid rows found. The CSV needs studentName, studentId and mobileNo columns.');
         return;
       }
 
       const res = await client.post('/teacher/students/bulk', rows);
       if (res.data?.success === false) {
-        Alert.alert('Import failed', res.data.error || 'The server rejected the import.');
+        notify('Import failed', res.data.error || 'The server rejected the import.');
         return;
       }
 
       const inserted = res.data?.inserted ?? rows.length;
       const rowErrors: string[] = res.data?.errors || [];
       if (rowErrors.length > 0) {
-        Alert.alert(
+        notify(
           `Imported ${inserted} of ${rows.length}`,
           `${rowErrors.length} row${rowErrors.length === 1 ? '' : 's'} skipped:\n${rowErrors.slice(0, 5).join('\n')}${rowErrors.length > 5 ? `\n…and ${rowErrors.length - 5} more` : ''}`
         );
       } else {
-        Alert.alert('Success', `Imported ${inserted} student${inserted === 1 ? '' : 's'} into this batch.`);
+        notify('Success', `Imported ${inserted} student${inserted === 1 ? '' : 's'} into this batch.`);
       }
       setRefreshing(true);
       fetchStudents();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to import CSV.');
+      notify('Error', err.response?.data?.error || 'Failed to import CSV.');
     } finally {
       setImporting(false);
     }
@@ -187,31 +194,28 @@ export default function StudentsScreen() {
   };
 
   const downloadDirectoryPDF = () => {
-    Alert.alert(
+    notify(
       'Web Feature Only',
       'Heavy PDF downloads are optimized for the web dashboard. Redirecting to web...',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Web', onPress: () => openSafeUrl('https://tuitionhub.vercel.app/login') }
+        { text: 'Open Web', onPress: () => openSafeUrl(webLoginUrl) }
       ]
     );
   };
 
-  const handleDeleteStudent = async (studentIdStr: string) => {
-    Alert.alert('Confirm Delete', 'Are you sure you want to permanently delete this student?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: async () => {
-        try {
-          await client.delete(`/teacher/students/${studentIdStr}`);
-          Alert.alert('Success', 'Student deleted successfully');
-          setShowProfileModal(false);
-          setRefreshing(true);
-          fetchStudents();
-        } catch (err: any) {
-          Alert.alert('Error', err.response?.data?.error || 'Failed to delete student');
-        }
-      }}
-    ]);
+  const handleDeleteStudent = (studentIdStr: string) => {
+    const st = (data || []).find((x: any) => x._id === studentIdStr);
+    const prev = data;
+    setShowProfileModal(false);
+    deleteWithUndo({
+      kind: 'student', name: `${st?.studentName || 'Student'}${st?.studentId ? ' (' + st.studentId + ')' : ''}`,
+      detail: 'Their account is closed; their records are kept.',
+      remove: () => setData((data || []).filter((x: any) => x._id !== studentIdStr)),
+      restore: () => setData(prev),
+      commit: () => client.delete(`/teacher/students/${studentIdStr}`),
+      after: () => fetchStudents(),
+    });
   };
 
   const handleToggleActive = async (student: any) => {
@@ -222,7 +226,7 @@ export default function StudentsScreen() {
       setRefreshing(true);
       fetchStudents();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to toggle active status');
+      notify('Error', err.response?.data?.error || 'Failed to toggle active status');
     }
   };
 
@@ -234,44 +238,31 @@ export default function StudentsScreen() {
       const res = await client.get(`/teacher/student_profile/${student._id}`);
       setSelectedProfile(res.data);
     } catch (err) {
-      Alert.alert('Error', 'Failed to load student profile');
+      notify('Error', 'Failed to load student profile');
       setShowProfileModal(false);
     } finally {
       setLoadingProfile(false);
     }
   };
 
-  if (loading) return <View style={styles.center}><ActivityIndicator size="large" color="#7c3aed" /></View>;
+  const batchStudents = data ? data.filter((s: any) => typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch) : [];
+  const list = useListView(batchStudents, { text: (s: any) => `${s.studentName} ${s.studentId} ${s.mobileNo || ''} ${s.email || ''}`, name: (s: any) => s.studentName || '', date: (s: any) => s.createdAt }, ['name', 'number', 'newest'], 'Search by name, ID or mobile');
+  const students = list.rows;
 
-  const students = data ? data.filter((s: any) => typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch) : [];
+  if (loading) return <ScreenSkeleton />;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchStudents(); }} />}>
         
         {/* Header Banner */}
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.banner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bannerTitle}>Manage Students</Text>
-            <Text style={styles.bannerSub}>Register & view students</Text>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity onPress={downloadDirectoryPDF} style={styles.addBtn} disabled={downloading}>
-              {downloading ? <ActivityIndicator size="small" color={colors.pm} /> : <Ionicons name="document-text" size={20} color={colors.pm} />}
-            </TouchableOpacity>
-            <TouchableOpacity onPress={handleBulkImport} style={styles.addBtn} disabled={importing}>
-              {importing ? <ActivityIndicator size="small" color={colors.pm} /> : <Ionicons name="document-attach" size={20} color={colors.pm} />}
-            </TouchableOpacity>
-            <TouchableOpacity onPress={openAddModal} style={styles.addBtn}>
-              <Ionicons name="add" size={24} color={colors.pm} />
-            </TouchableOpacity>
-          </View>
-        </LinearGradient>
+        <ScreenHeader eyebrow="Register & view students" title="Students" right={<HeaderButton label="+ Add" onPress={openAddModal} />} />
+        <ActionRow items={[{ icon: 'document-text-outline', label: 'Directory PDF', onPress: downloadDirectoryPDF }, { icon: 'document-attach-outline', label: 'Import CSV', onPress: handleBulkImport }, { icon: 'people-circle-outline', label: 'Bulk add', onPress: () => router.push('/bulk_students' as any) }]} />
 
         {/* Batch Selector */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
           {batches.map((batch) => (
-            <TouchableOpacity
+            <TouchableOpacity accessibilityRole="button"
               key={batch._id}
               onPress={() => setSelectedBatch(batch._id)}
               style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === batch._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}
@@ -283,16 +274,18 @@ export default function StudentsScreen() {
           ))}
         </ScrollView>
 
+        {list.tools}
         <Text style={[styles.sectionHeader, { color: colors.fg }]}>Enrolled Students ({students.length})</Text>
+        {list.none}
 
-        {students.length === 0 ? (
+        {students.length === 0 && batchStudents.length > 0 ? null : students.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Text style={{ fontSize: 48 }}>👩‍🎓</Text>
+            <Ionicons name="people-outline" size={48} color={colors.pt} />
             <Text style={[styles.emptyText, { color: colors.fdd }]}>No students in this batch.</Text>
           </View>
         ) : (
           students.map((student: any, index: number) => (
-            <TouchableOpacity key={index} activeOpacity={0.7} onPress={() => openProfileModal(student)}>
+            <TouchableOpacity accessibilityRole="button" key={index} activeOpacity={0.7} onPress={() => openProfileModal(student)}>
               <GlassCard style={styles.card}>
                 <Image 
                   source={{ uri: student.profilePhoto || `https://ui-avatars.com/api/?name=${encodeURIComponent(student.studentName)}&background=EDE8F5&color=5d3a9b` }} 
@@ -323,9 +316,7 @@ export default function StudentsScreen() {
                 <Ionicons name="person" size={22} color={colors.p} style={{ marginRight: 8 }} />
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>Student Profile</Text>
               </View>
-              <TouchableOpacity onPress={() => setShowProfileModal(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowProfileModal(false)} />
             </View>
 
             {loadingProfile ? (
@@ -339,25 +330,25 @@ export default function StudentsScreen() {
                   <Text style={[styles.profileId, { color: colors.fdd }]}>{selectedProfile.student.studentId} • {selectedProfile.student.batch?.name}</Text>
                   
                   <View style={styles.actionRow}>
-                    <TouchableOpacity onPress={() => { setShowProfileModal(false); openEditModal(selectedProfile.student); }} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => { setShowProfileModal(false); openEditModal(selectedProfile.student); }} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="pencil" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>EDIT</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => openSafeUrl(`https://tuitionhub.vercel.app/login`)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => openSafeUrl(webLoginUrl)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="document-text" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>REPORT</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => openSafeUrl(`https://tuitionhub.vercel.app/login`)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => openSafeUrl(webLoginUrl)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="receipt" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>FEES</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleToggleActive(selectedProfile.student)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => handleToggleActive(selectedProfile.student)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name={selectedProfile.student.isActive === false ? 'play' : 'pause'} size={16} color={selectedProfile.student.isActive === false ? colors.lt : colors.pt} />
                       <Text style={[styles.actionBtnText, { color: selectedProfile.student.isActive === false ? colors.lt : colors.pt }]}>
                         {selectedProfile.student.isActive === false ? 'ACTIVATE' : 'DEACTIVATE'}
                       </Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleDeleteStudent(selectedProfile.student._id)} style={[styles.actionBtn, { borderColor: 'rgba(220,38,38,0.2)', backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => handleDeleteStudent(selectedProfile.student._id)} style={[styles.actionBtn, { borderColor: 'rgba(220,38,38,0.2)', backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="trash" size={16} color={colors.rt} />
                       <Text style={[styles.actionBtnText, { color: colors.rt }]}>DELETE</Text>
                     </TouchableOpacity>
@@ -421,45 +412,31 @@ export default function StudentsScreen() {
       </Modal>
 
       {/* Add Student Modal */}
-      <Modal visible={showModal} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }} keyboardShouldPersistTaps="handled">
-            <GlassCard style={styles.modalContent} intensity={isDark ? 40 : 20}>
-              <View style={styles.modalHeader}>
-                <Text style={[styles.modalTitle, { color: colors.fg }]}>{isEditing ? 'Edit Student' : 'Register Student'}</Text>
-                <TouchableOpacity onPress={() => setShowModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
-              </View>
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>FULL NAME</Text>
-              <GlassInput value={studentName} onChangeText={setStudentName} placeholder="e.g. John Doe" />
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>STUDENT ID (Roll No)</Text>
-              <GlassInput value={studentId} onChangeText={setStudentId} placeholder="e.g. STU1001" />
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>EMAIL (Optional)</Text>
-              <GlassInput value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="e.g. student@email.com" />
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>MOBILE NUMBER</Text>
-              <GlassInput value={mobileNo} onChangeText={setMobileNo} keyboardType="phone-pad" placeholder="e.g. 9876543210" />
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>{isEditing ? 'NEW PASSWORD (Optional)' : 'PASSWORD'}</Text>
-              <GlassInput value={password} onChangeText={setPassword} placeholder={isEditing ? 'Leave blank to keep current' : 'Setup a default password'} secureTextEntry />
-
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>MONTHLY FEE (₹)</Text>
-              <GlassInput value={monthlyFee} onChangeText={setMonthlyFee} keyboardType="numeric" placeholder="e.g. 1500" />
-
-              <PremiumButton
-                title={isEditing ? 'SAVE CHANGES' : 'REGISTER STUDENT'}
-                onPress={handleSaveStudent}
-                loading={saving}
-                style={{ marginTop: 8 }}
-              />
-            </GlassCard>
-          </ScrollView>
-        </View>
-      </Modal>
+      <FormSheet
+        visible={showModal}
+        title={isEditing ? 'Edit Student' : 'Register Student'}
+        onClose={() => setShowModal(false)}
+        footer={<PremiumButton title={isEditing ? 'SAVE CHANGES' : 'REGISTER STUDENT'} onPress={handleSaveStudent} loading={saving} />}
+      >
+        <FormSection title="Who" hint="Required">
+          <FieldLabel required>Full name</FieldLabel>
+          <GlassInput value={studentName} onChangeText={setStudentName} placeholder="e.g. John Doe" returnKeyType="next" />
+          <FieldLabel required>Student ID (roll no)</FieldLabel>
+          <GlassInput value={studentId} onChangeText={setStudentId} placeholder="e.g. STU1001" autoCapitalize="characters" returnKeyType="next" />
+        </FormSection>
+        <FormSection title="Contact">
+          <FieldLabel required>Mobile number</FieldLabel>
+          <GlassInput value={mobileNo} onChangeText={setMobileNo} keyboardType="phone-pad" placeholder="e.g. 9876543210" />
+          <FieldLabel>Email (optional)</FieldLabel>
+          <GlassInput value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="e.g. student@email.com" />
+        </FormSection>
+        <FormSection title="Fees and login">
+          <FieldLabel>Monthly fee (Rs.)</FieldLabel>
+          <GlassInput value={monthlyFee} onChangeText={setMonthlyFee} keyboardType="numeric" placeholder="e.g. 1500" />
+          <FieldLabel>{isEditing ? 'New password (optional)' : 'Password'}</FieldLabel>
+          <GlassInput value={password} onChangeText={setPassword} placeholder={isEditing ? 'Leave blank to keep current' : 'Leave blank to use the mobile number'} secureTextEntry />
+        </FormSection>
+      </FormSheet>
     </View>
   );
 }

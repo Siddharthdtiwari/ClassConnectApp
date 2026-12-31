@@ -1,56 +1,43 @@
-# ClassConnect Mobile App
+# ClassConnect Client App (white-label template)
 
-The [Expo](https://expo.dev) / React Native companion app for ClassConnect — a management system for coaching institutes. Teachers manage students, batches, attendance, fees, tests, timetables, and study material; students view their dashboard, scores, attendance, fees, and the leaderboard.
+An [Expo](https://expo.dev) / React Native app for coaching centres running ClassConnect. One codebase, one **brand folder per client**. Teachers manage students, attendance, fees, tests and timetables. Students see their dashboard, scores, attendance, fees and the leaderboard.
 
-## Backends
+Everything that differs between clients lives in `brand/<id>/`:
 
-The app talks to **two separate backends**:
-
-| Env variable | Default | Used for |
-| --- | --- | --- |
-| `EXPO_PUBLIC_TUITIONHUB_API_URL` | `https://tuitionhub.vercel.app/api/v1` | Everything authenticated: login, students, batches, attendance, fees, tests, reports (the Tuition Hub server) |
-| `EXPO_PUBLIC_CLASSCONNECT_API_URL` | `https://classconnects.vercel.app/api` | The public Solutions Hub tab (the ClassConnect SaaS server) |
-
-Both are optional — the production defaults above are used when unset. To point at a local backend, set them in `.env`:
-
-```env
-EXPO_PUBLIC_TUITIONHUB_API_URL=http://localhost:3000/api/v1
-EXPO_PUBLIC_CLASSCONNECT_API_URL=https://classconnects.vercel.app/api
+```
+brand/<id>/brand.json   app name, package id, API + website URL, support phone/email, colours
+brand/<id>/images/      icon.png, logo.png, favicon.png, splash-icon.png, android-icon-*.png
 ```
 
-> Note: these are two different servers. Do not point both variables at the same host.
+`brand/default` is the blank starting point. `brand/tuitionhub` is the first client.
 
-## Get started
+## Onboard a new client
 
-1. Install dependencies
-
-   ```bash
-   npm install
+1. Make sure the client's ClassConnect site is live (its API is `https://<site>/api/v1`).
+2. Create the brand:
    ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
+   npm run new-client -- --id sunrise --name "Sunrise Classes" \
+       --api https://sunrise.example/api/v1 --web https://sunrise.example \
+       --primary "#0ea5e9" --phone "+91 9XXXXXXXXX" --email hello@sunrise.example
    ```
+3. Replace the placeholder pictures in `brand/sunrise/images/` with the client's logo and icons (keep the file names; icon.png is 1024x1024).
+4. Switch to it: `npm run brand -- sunrise`
+5. Try it: `npx expo start`
+6. Build: `npx eas build -p android --profile preview` (needs `eas login`; set `easProjectId` in the brand file after `eas init`), or locally `npx expo prebuild --platform android` then `cd android && gradlew assembleRelease`.
 
-Open it in a [development build](https://docs.expo.dev/develop/development-builds/introduction/), an [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/), an [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/), or [Expo Go](https://expo.dev/go).
+Always run `npm run brand -- <id>` before starting or building for that client. It copies that client's images into `assets/images/` and writes `src/brand.generated.json`.
 
-## Project structure
+## Optional settings in brand.json
 
-- `src/app/` — screens, using [Expo Router](https://docs.expo.dev/router/introduction) file-based routing
-  - `index.tsx` — login (student / teacher)
-  - `(tabs)/` — the main app: dashboard, students, attendance, fees, tests, timetable, syllabus, content, reports, solutions, and more
-- `src/api/client.ts` — axios client for the Tuition Hub API (attaches the JWT from SecureStore / localStorage)
-- `src/context/` — auth and theme providers
-- `src/components/` — shared UI (glass cards, inputs, buttons, background decor)
+| Key | Meaning |
+| --- | --- |
+| `solutionsApiUrl` | The Solutions tab backend. Defaults to the ClassConnect one. |
+| `colors.light` / `colors.dark` | Override any theme colour (`p` is the main colour). |
+| `easProjectId` | Expo project id for EAS builds. |
+| `splash`, `adaptiveIconBackground` | Splash and Android icon background colours. |
 
-## Auth
+`EXPO_PUBLIC_API_URL` in `.env` overrides `apiUrl` for local testing.
 
-Login posts to `/auth/student/login` or `/auth/teacher/login` on the Tuition Hub API and stores the returned JWT in `expo-secure-store` (native) or `localStorage` (web). The token is attached as a `Bearer` header on every request.
-
-## Type checking
-
-```bash
-npx tsc --noEmit
-```
+## Notes
+- The app signs in with the same ID and password as the client's website.
+- Android package ids must be unique per client and cannot change after the first store release.

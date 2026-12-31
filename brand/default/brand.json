@@ -1,0 +1,20 @@
+{
+  "id": "default",
+  "appName": "ClassConnect",
+  "tagline": "Your coaching class, in your pocket",
+  "slug": "classconnect-client",
+  "scheme": "classconnect",
+  "androidPackage": "com.classconnect.client",
+  "iosBundleId": "com.classconnect.client",
+  "version": "1.0.0",
+  "apiUrl": "https://YOUR-CLIENT-SITE.example/api/v1",
+  "webUrl": "https://YOUR-CLIENT-SITE.example",
+  "solutionsApiUrl": "https://classconnect.madebygrads.me/api",
+  "support": { "phone": "+91 9324633166", "email": "classconnectsupport@gmail.com" },
+  "colors": {
+    "light": { "p": "#7c3aed", "pt": "#5d3a9b", "pm": "#5d3a9b" },
+    "dark": { "p": "#7c3aed", "pt": "#7c3aed", "pm": "#5d3a9b" }
+  },
+  "splash": { "light": "#F5F1FC", "dark": "#05050a" },
+  "adaptiveIconBackground": "#F5F1FC"
+}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Alert, Modal, Linking } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Alert, Linking } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,6 +10,12 @@ import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { ScreenHeader, IconButton, ActionRow, RowIcon } from '../../components/ui';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { webLoginUrl } from '../../brand';
 
 // toISOString() converts to UTC first, so "today" near midnight can land on
 // the wrong calendar day for IST (UTC+5:30) users. Use local date parts instead,
@@ -30,7 +36,7 @@ export default function AttendanceScreen() {
   const [batches, setBatches] = useState<any[]>([]);
   const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
   const [students, setStudents] = useState<any[]>([]);
-  const [attendanceMarks, setAttendanceMarks] = useState<Record<string, 'P' | 'A' | null>>({});
+  const [attendanceMarks, setAttendanceMarks] = useState<Record<string, 'P' | 'A' | 'H' | null>>({});
   const [saving, setSaving] = useState(false);
   const [existingAttendance, setExistingAttendance] = useState<Record<string, any>>({});
 
@@ -49,18 +55,16 @@ export default function AttendanceScreen() {
   const fetchAttendance = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/attendance' : '/teacher/attendance';
-      const response = await client.get(endpoint);
-      setData(response.data);
+      await swrGet(endpoint, (d: any) => {
+        setData(d); setLoading(false);
+        if (user?.role === 'teacher') { setStudents(d.students || []); setExistingAttendance(d.attendance || {}); }
+      });
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        setStudents(response.data.students || []);
-        setExistingAttendance(response.data.attendance || {});
-
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch attendance', err);
@@ -73,7 +77,7 @@ export default function AttendanceScreen() {
     if (user?.role === 'teacher' && selectedBatch) {
       const today = localDateKey(new Date());
       const todayAttendance = existingAttendance[today] || {};
-      const marks: Record<string, 'P' | 'A' | null> = {};
+      const marks: Record<string, 'P' | 'A' | 'H' | null> = {};
       const batchStudents = students.filter(s => s.batch?._id === selectedBatch || s.batch === selectedBatch);
       batchStudents.forEach(s => {
         marks[s.studentId] = todayAttendance[s.studentId] || null;
@@ -82,16 +86,16 @@ export default function AttendanceScreen() {
     }
   }, [selectedBatch, existingAttendance]);
 
-  const toggleMark = (studentId: string, status: 'P' | 'A') => {
+  const toggleMark = (studentId: string, status: 'P' | 'A' | 'H') => {
     setAttendanceMarks(prev => ({
       ...prev,
       [studentId]: prev[studentId] === status ? null : status,
     }));
   };
 
-  const markAll = (status: 'P' | 'A') => {
+  const markAll = (status: 'P' | 'A' | 'H') => {
     const batchStudents = students.filter(s => s.batch?._id === selectedBatch || s.batch === selectedBatch);
-    const marks: Record<string, 'P' | 'A' | null> = {};
+    const marks: Record<string, 'P' | 'A' | 'H' | null> = {};
     batchStudents.forEach(s => { marks[s.studentId] = status; });
     setAttendanceMarks(marks);
   };
@@ -102,7 +106,7 @@ export default function AttendanceScreen() {
       .map(([studentId, status]) => ({ studentId, status }));
 
     if (records.length === 0) {
-      Alert.alert('Error', 'Please mark at least one student.');
+      notify('Error', 'Please mark at least one student.');
       return;
     }
 
@@ -114,10 +118,10 @@ export default function AttendanceScreen() {
         records,
         batchId: selectedBatch,
       });
-      Alert.alert('Success', `Attendance saved for ${records.length} students!`);
+      notify('Success', `Attendance saved for ${records.length} students!`);
       fetchAttendance();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save attendance');
+      notify('Error', err.response?.data?.error || 'Failed to save attendance');
     } finally { setSaving(false); }
   };
 
@@ -127,7 +131,7 @@ export default function AttendanceScreen() {
       const res = await client.get(`/teacher/defaulters/attendance?month=${defaultersMonth}&year=${new Date().getFullYear()}`);
       setDefaulters(res.data.defaulters || []);
     } catch (err) {
-      Alert.alert('Error', 'Failed to fetch defaulters');
+      notify('Error', 'Failed to fetch defaulters');
     } finally {
       setLoadingDefaulters(false);
     }
@@ -138,17 +142,17 @@ export default function AttendanceScreen() {
   }, [defaultersMonth, showDefaulters]);
 
   const downloadPDF = (endpoint: string, filename: string) => {
-    Alert.alert(
+    notify(
       'Web Feature Only',
       'Heavy PDF downloads are optimized for the web dashboard. Redirecting to web...',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Web', onPress: () => openSafeUrl('https://tuitionhub.vercel.app/login') }
+        { text: 'Open Web', onPress: () => openSafeUrl(webLoginUrl) }
       ]
     );
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   if (user?.role === 'student') {
     const attendanceData = data?.attendanceData || {};
@@ -168,14 +172,15 @@ export default function AttendanceScreen() {
     return (
       <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchAttendance(); }} />}>
+        <ScreenHeader eyebrow="Your record" title="Attendance" />
         <GlassCard style={[styles.glassCard, { margin: 16, marginTop: 16 }]}>
           <View style={styles.monthNav}>
-            <TouchableOpacity onPress={() => {
+            <TouchableOpacity accessibilityRole="button" onPress={() => {
               if (selectedMonth === 0) { setSelectedMonth(11); setSelectedYear(y => y - 1); }
               else setSelectedMonth(m => m - 1);
             }}><Text style={[styles.navArrow, { color: colors.pt }]}>◀</Text></TouchableOpacity>
             <Text style={[styles.monthTitle, { color: colors.fg }]}>{monthNames[selectedMonth]} {selectedYear}</Text>
-            <TouchableOpacity onPress={() => {
+            <TouchableOpacity accessibilityRole="button" onPress={() => {
               if (selectedMonth === 11) { setSelectedMonth(0); setSelectedYear(y => y + 1); }
               else setSelectedMonth(m => m + 1);
             }}><Text style={[styles.navArrow, { color: colors.pt }]}>▶</Text></TouchableOpacity>
@@ -201,8 +206,9 @@ export default function AttendanceScreen() {
               const bgColor = status === 'present' ? 'rgba(5, 150, 105, 0.1)' : status === 'absent' ? 'rgba(220, 38, 38, 0.1)' : status === 'holiday' ? 'rgba(217, 119, 6, 0.1)' : isDark ? colors.bg2 : '#F9FAFB';
               const textColor = status === 'present' ? colors.gt : status === 'absent' ? colors.rt : status === 'holiday' ? '#92400E' : colors.fdd;
               return (
-                <View key={day} style={[styles.calCell, { backgroundColor: bgColor }]}>
+                <View key={day} accessible accessibilityLabel={`${day} ${monthNames[selectedMonth]}${status ? ', ' + status : ', not marked'}`} style={[styles.calCell, { backgroundColor: bgColor }]}>
                   <Text style={[styles.calDayText, { color: textColor }]}>{day}</Text>
+                  {status ? <Text style={{ fontFamily: 'SpaceMono_700Bold', fontSize: 8, color: textColor, marginTop: -1 }}>{status === 'present' ? 'P' : status === 'absent' ? 'A' : 'H'}</Text> : null}
                 </View>
               );
             })}
@@ -228,41 +234,20 @@ export default function AttendanceScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      {/* Teacher Action Bar */}
-      <View style={[styles.teacherBar, { backgroundColor: colors.pm }]}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.teacherBarTitle}>Attendance Mode</Text>
-          <Text style={styles.teacherBarSub}>Batch: {selectedBatchName || 'Loading...'}</Text>
-        </View>
-        <TouchableOpacity style={styles.modeBtn} onPress={() => router.push('/bulk_attendance')}>
-          <Ionicons name="grid" size={18} color="#fff" />
-          <Text style={styles.modeBtnText}>BULK ENTRY</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.modeBtn, { marginLeft: 8, backgroundColor: 'rgba(255,255,255,0.1)' }]} onPress={() => setShowGrid(true)}>
-          <Ionicons name="calendar-outline" size={18} color="#fff" />
-          <Text style={styles.modeBtnText}>FULL GRID</Text>
-        </TouchableOpacity>
-      </View>
-
       <ScrollView contentContainerStyle={{ paddingBottom: 120 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchAttendance(); }} />}>
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.teacherBanner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.teacherBannerTitle}>Attendance</Text>
-            <Text style={styles.teacherBannerDate}>{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</Text>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity onPress={() => setShowDefaulters(true)} style={styles.iconBtn}>
-              <Ionicons name="warning-outline" size={22} color="#dc2626" />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${new Date().getFullYear()}/${new Date().getMonth() + 1}`, 'AttendanceDefaulters.pdf')} style={styles.iconBtn} disabled={downloading}>
-              {downloading ? <ActivityIndicator size="small" color="#5d3a9b" /> : <Ionicons name="document-text-outline" size={22} color="#5d3a9b" />}
-            </TouchableOpacity>
-          </View>
-        </LinearGradient>
+        <ScreenHeader
+          eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
+          title="Attendance"
+          right={<View style={{ flexDirection: 'row', gap: 8 }}>
+            <IconButton name="warning-outline" label="Attendance defaulters" onPress={() => setShowDefaulters(true)} />
+            <IconButton name="document-text-outline" label="Download defaulters PDF" busy={downloading} onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${new Date().getFullYear()}/${new Date().getMonth() + 1}`, 'AttendanceDefaulters.pdf')} />
+          </View>}
+        />
+        <ActionRow items={[{ icon: 'grid-outline', label: 'Bulk entry', onPress: () => router.push('/bulk_attendance' as any) }, { icon: 'calendar-outline', label: 'Full grid', onPress: () => setShowGrid(true) }]} />
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
           {batches.map((batch) => (
-            <TouchableOpacity
+            <TouchableOpacity accessibilityRole="button"
               key={batch._id}
               onPress={() => setSelectedBatch(batch._id)}
               style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === batch._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}
@@ -275,13 +260,17 @@ export default function AttendanceScreen() {
         </ScrollView>
 
         <View style={styles.quickActions}>
-          <TouchableOpacity style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('P')}>
+          <TouchableOpacity accessibilityRole="button" style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('P')}>
             <Ionicons name="checkmark-circle" size={18} color={colors.gt} />
             <Text style={[styles.quickBtnText, { color: colors.gt }]}>ALL PRESENT</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('A')}>
+          <TouchableOpacity accessibilityRole="button" style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('A')}>
             <Ionicons name="close-circle" size={18} color={colors.rt} />
             <Text style={[styles.quickBtnText, { color: colors.rt }]}>ALL ABSENT</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('H')}>
+            <Ionicons name="sunny" size={18} color="#d97706" />
+            <Text style={[styles.quickBtnText, { color: '#d97706' }]}>ALL HOLIDAY</Text>
           </TouchableOpacity>
         </View>
 
@@ -297,17 +286,24 @@ export default function AttendanceScreen() {
                   <Text style={[styles.studentMeta, { color: colors.fdd }]}>{student.studentId}</Text>
                 </View>
                 <View style={styles.markButtons}>
-                  <TouchableOpacity
+                  <TouchableOpacity accessibilityRole="button"
                     style={[styles.markBtn, { borderColor: colors.gt, backgroundColor: 'rgba(5,150,105,0.08)' }, mark === 'P' && { backgroundColor: colors.gt }]}
                     onPress={() => toggleMark(student.studentId, 'P')}
                   >
                     <Text style={[styles.markBtnText, { color: colors.fg }, mark === 'P' && { color: '#fff' }]}>P</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
+                  <TouchableOpacity accessibilityRole="button"
                     style={[styles.markBtn, { borderColor: colors.rt, backgroundColor: 'rgba(220,38,38,0.08)' }, mark === 'A' && { backgroundColor: colors.rt }]}
                     onPress={() => toggleMark(student.studentId, 'A')}
                   >
                     <Text style={[styles.markBtnText, { color: colors.fg }, mark === 'A' && { color: '#fff' }]}>A</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button"
+                    accessibilityLabel="Holiday"
+                    style={[styles.markBtn, { borderColor: '#d97706', backgroundColor: 'rgba(217,119,6,0.08)' }, mark === 'H' && { backgroundColor: '#d97706' }]}
+                    onPress={() => toggleMark(student.studentId, 'H')}
+                  >
+                    <Text style={[styles.markBtnText, { color: colors.fg }, mark === 'H' && { color: '#fff' }]}>H</Text>
                   </TouchableOpacity>
                 </View>
               </GlassCard>
@@ -336,9 +332,7 @@ export default function AttendanceScreen() {
                 <Ionicons name="warning" size={22} color={colors.rt} style={{ marginRight: 8 }} />
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>Attendance Defaulters</Text>
               </View>
-              <TouchableOpacity onPress={() => setShowDefaulters(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowDefaulters(false)} />
             </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16, flexGrow: 0, minHeight: 45 }}>
@@ -346,7 +340,7 @@ export default function AttendanceScreen() {
                 const monthNum = (i + 1).toString();
                 const monthName = new Date(2000, i, 1).toLocaleString('default', { month: 'short' });
                 return (
-                  <TouchableOpacity key={monthNum} onPress={() => setDefaultersMonth(monthNum)}
+                  <TouchableOpacity accessibilityRole="button" key={monthNum} onPress={() => setDefaultersMonth(monthNum)}
                     style={[styles.monthPill, { backgroundColor: colors.bgc, borderColor: colors.b }, defaultersMonth === monthNum && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                     <Text style={[styles.monthPillText, { color: colors.fdd }, defaultersMonth === monthNum && { color: '#fff' }]}>{monthName}</Text>
                   </TouchableOpacity>
@@ -395,16 +389,14 @@ export default function AttendanceScreen() {
                 <Ionicons name="calendar" size={22} color={colors.p} style={{ marginRight: 8 }} />
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>Detailed Attendance</Text>
               </View>
-              <TouchableOpacity onPress={() => setShowGrid(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowGrid(false)} />
             </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12, flexGrow: 0, minHeight: 45 }}>
               {Array.from({ length: 12 }).map((_, i) => {
                 const monthName = new Date(2000, i, 1).toLocaleString('default', { month: 'short' });
                 return (
-                  <TouchableOpacity key={i} onPress={() => setGridMonth(i)}
+                  <TouchableOpacity accessibilityRole="button" key={i} onPress={() => setGridMonth(i)}
                     style={[styles.monthPill, { backgroundColor: colors.bgc, borderColor: colors.b }, gridMonth === i && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                     <Text style={[styles.monthPillText, { color: colors.fdd }, gridMonth === i && { color: '#fff' }]}>{monthName}</Text>
                   </TouchableOpacity>
@@ -514,13 +506,13 @@ const styles = StyleSheet.create({
   legendText: { fontFamily: 'Inter_500Medium', fontSize: 12 },
 
   teacherBar: { flexDirection: 'row', padding: 16, paddingTop: 60, alignItems: 'center' },
-  teacherBarTitle: { fontFamily: 'Unbounded_700Bold', fontSize: 16, color: '#fff' },
+  teacherBarTitle: { fontFamily: 'Unbounded_700Bold', fontSize: 13, color: '#fff' },
   teacherBarSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 2 },
   modeBtn: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, alignItems: 'center', gap: 6 },
   modeBtnText: { fontFamily: 'SpaceMono_700Bold', fontSize: 10, color: '#fff', letterSpacing: 1 },
-  teacherBanner: { margin: 16, borderRadius: 20, padding: 24, marginBottom: 16, flexDirection: 'row', alignItems: 'center' },
-  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, color: '#fff' },
-  teacherBannerDate: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 8, letterSpacing: 1 },
+  teacherBanner: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, flexDirection: 'row', alignItems: 'center' },
+  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, },
+  teacherBannerDate: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, marginTop: 8, letterSpacing: 1 },
   iconBtn: { padding: 8 },
   batchPill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, marginHorizontal: 4 },
   batchPillText: { fontFamily: 'SpaceMono_400Regular', fontSize: 12 },

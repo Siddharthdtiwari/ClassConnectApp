@@ -6,6 +6,10 @@ import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { ScreenHeader, IconButton, HeaderButton } from '../../components/ui';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { BRAND } from '../../brand';
 
 export default function SolutionsScreen() {
   const [data, setData] = useState<any[]>([]);
@@ -18,11 +22,11 @@ export default function SolutionsScreen() {
   const { user } = useAuth();
   
   // Use the env variable or fallback to production URL
-  const CLASSCONNECT_API_URL = process.env.EXPO_PUBLIC_CLASSCONNECT_API_URL || 'https://classconnects.vercel.app/api';
+  const SOLUTIONS_API_URL = process.env.EXPO_PUBLIC_SOLUTIONS_API_URL || BRAND.solutionsApiUrl || 'https://classconnect.madebygrads.me/api';
 
   const fetchSolutions = async () => {
     try {
-      const response = await fetch(`${CLASSCONNECT_API_URL}/solutions`);
+      const response = await fetch(`${SOLUTIONS_API_URL}/solutions`);
       const result = await response.json();
       if (result.success) {
         setData(result.data);
@@ -31,7 +35,7 @@ export default function SolutionsScreen() {
       }
     } catch (err) {
       console.error('Failed to fetch solutions', err);
-      Alert.alert('Error', 'Could not load solutions from ClassConnect');
+      notify('Error', 'Could not load solutions right now');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -47,7 +51,7 @@ export default function SolutionsScreen() {
         openSafeUrl(url);
       }
     } else if (sol.formatType === 'HTML') {
-      const baseUrl = CLASSCONNECT_API_URL.replace('/api', '');
+      const baseUrl = SOLUTIONS_API_URL.replace('/api', '');
       // Canonical SPA route; /view_solution?id= is the server's legacy redirect for old records without a slug.
       const url = sol.slug
         ? `${baseUrl}/solutions/${encodeURIComponent(sol.slug)}`
@@ -56,7 +60,7 @@ export default function SolutionsScreen() {
     }
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   // Filter, then group into playlists the way the web Solutions Hub does.
   const classes = [...new Set(data.map((s: any) => s.classLevel).filter(Boolean))].sort();
@@ -98,7 +102,7 @@ export default function SolutionsScreen() {
         <View style={styles.formatBadge}>
           <Text style={styles.formatText}>{sol.formatType}</Text>
         </View>
-        <TouchableOpacity onPress={() => openSolution(sol)} style={[styles.btn, { backgroundColor: '#822CFA' }]}>
+        <TouchableOpacity accessibilityRole="button" onPress={() => openSolution(sol)} style={[styles.btn, { backgroundColor: '#822CFA' }]}>
           <Text style={styles.btnText}>View Solution</Text>
         </TouchableOpacity>
       </View>
@@ -109,15 +113,7 @@ export default function SolutionsScreen() {
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchSolutions(); }} />}>
 
-        <LinearGradient colors={['#822CFA', '#6618D7']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.banner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bannerTitle}>Free Solutions</Text>
-            <Text style={styles.bannerSub}>Premium AI & PDF resources</Text>
-          </View>
-          <View style={styles.iconCircle}>
-            <Ionicons name="bulb-outline" size={28} color="#fff" />
-          </View>
-        </LinearGradient>
+        <ScreenHeader eyebrow="Premium AI & PDF resources" title="Solutions" />
 
         {/* Search */}
         <View style={[styles.searchBox, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.85)', borderColor: colors.b }]}>
@@ -130,7 +126,7 @@ export default function SolutionsScreen() {
             placeholderTextColor={colors.fdd}
           />
           {search.length > 0 && (
-            <TouchableOpacity onPress={() => setSearch('')}>
+            <TouchableOpacity accessibilityRole="button" onPress={() => setSearch('')}>
               <Ionicons name="close-circle" size={18} color={colors.fdd} />
             </TouchableOpacity>
           )}
@@ -139,12 +135,12 @@ export default function SolutionsScreen() {
         {/* Class filter */}
         {classes.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-            <TouchableOpacity onPress={() => setClassFilter(null)}
+            <TouchableOpacity accessibilityRole="button" onPress={() => setClassFilter(null)}
               style={[styles.filterPill, { borderColor: colors.b }, !classFilter && styles.filterPillActive]}>
               <Text style={[styles.filterPillText, { color: colors.fdd }, !classFilter && { color: '#fff' }]}>All Classes</Text>
             </TouchableOpacity>
             {classes.map((c: string) => (
-              <TouchableOpacity key={c} onPress={() => setClassFilter(classFilter === c ? null : c)}
+              <TouchableOpacity accessibilityRole="button" key={c} onPress={() => setClassFilter(classFilter === c ? null : c)}
                 style={[styles.filterPill, { borderColor: colors.b }, classFilter === c && styles.filterPillActive]}>
                 <Text style={[styles.filterPillText, { color: colors.fdd }, classFilter === c && { color: '#fff' }]}>Class {c}</Text>
               </TouchableOpacity>
@@ -155,12 +151,12 @@ export default function SolutionsScreen() {
         {/* Subject filter */}
         {subjects.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-            <TouchableOpacity onPress={() => setSubjectFilter(null)}
+            <TouchableOpacity accessibilityRole="button" onPress={() => setSubjectFilter(null)}
               style={[styles.filterPill, { borderColor: colors.b }, !subjectFilter && styles.filterPillActive]}>
               <Text style={[styles.filterPillText, { color: colors.fdd }, !subjectFilter && { color: '#fff' }]}>All Subjects</Text>
             </TouchableOpacity>
             {subjects.map((s: string) => (
-              <TouchableOpacity key={s} onPress={() => setSubjectFilter(subjectFilter === s ? null : s)}
+              <TouchableOpacity accessibilityRole="button" key={s} onPress={() => setSubjectFilter(subjectFilter === s ? null : s)}
                 style={[styles.filterPill, { borderColor: colors.b }, subjectFilter === s && styles.filterPillActive]}>
                 <Text style={[styles.filterPillText, { color: colors.fdd }, subjectFilter === s && { color: '#fff' }]}>{s}</Text>
               </TouchableOpacity>

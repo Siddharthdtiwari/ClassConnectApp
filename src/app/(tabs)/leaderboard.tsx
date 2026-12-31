@@ -5,6 +5,10 @@ import client from '../../api/client';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader } from '../../components/ui';
+import { Ionicons } from '@expo/vector-icons';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton } from '../../components/ui';
 
 export default function LeaderboardScreen() {
   const { user } = useAuth();
@@ -16,8 +20,7 @@ export default function LeaderboardScreen() {
 
   const fetchLeaderboard = async () => {
     try {
-      const response = await client.get('/student/leaderboard');
-      setData(response.data);
+      await swrGet('/student/leaderboard', (d: any) => { setData(d); setLoading(false); });
     } catch (err) {
       console.error('Failed to fetch leaderboard', err);
     } finally { setLoading(false); setRefreshing(false); }
@@ -25,27 +28,27 @@ export default function LeaderboardScreen() {
 
   useEffect(() => { fetchLeaderboard(); }, []);
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   const leaderboard = view === 'global' ? (data?.globalLeaderboard || []) : (data?.batchLeaderboard || []);
-  const medals = ['🥇', '🥈', '🥉'];
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-    <ScrollView contentContainerStyle={{ paddingBottom: 100, paddingTop: 56 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchLeaderboard(); }} />}>
+    <ScrollView contentContainerStyle={{ paddingBottom: 100, paddingTop: 0 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchLeaderboard(); }} />}>
+      <ScreenHeader eyebrow="Top students" title="Rankings" />
       {/* Toggle */}
       <View style={[styles.toggleRow, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5' }]}>
-        <TouchableOpacity
+        <TouchableOpacity accessibilityRole="button"
           style={[styles.toggleBtn, view === 'global' && [styles.toggleActive, { backgroundColor: isDark ? colors.bg2 : '#ffffff' }]]}
           onPress={() => setView('global')}
         >
-          <Text style={[styles.toggleText, { color: colors.fdd }, view === 'global' && [styles.toggleTextActive, { color: colors.p }]]}>🌐 OVERALL{data?.viewingYear ? ` (${data.viewingYear})` : ''}</Text>
+          <Text style={[styles.toggleText, { color: colors.fdd }, view === 'global' && [styles.toggleTextActive, { color: colors.p }]]}>OVERALL{data?.viewingYear ? ` (${data.viewingYear})` : ''}</Text>
         </TouchableOpacity>
-        <TouchableOpacity
+        <TouchableOpacity accessibilityRole="button"
           style={[styles.toggleBtn, view === 'batch' && [styles.toggleActive, { backgroundColor: isDark ? colors.bg2 : '#ffffff' }]]}
           onPress={() => setView('batch')}
         >
-          <Text style={[styles.toggleText, { color: colors.fdd }, view === 'batch' && [styles.toggleTextActive, { color: colors.p }]]}>📦 MY BATCH</Text>
+          <Text style={[styles.toggleText, { color: colors.fdd }, view === 'batch' && [styles.toggleTextActive, { color: colors.p }]]}>MY BATCH</Text>
         </TouchableOpacity>
       </View>
 
@@ -58,7 +61,7 @@ export default function LeaderboardScreen() {
             const podiumBorderColor = idx === 0 ? '#f59e0b' : idx === 1 ? '#a8a29e' : '#a16207';
             return (
               <View key={idx} style={[styles.podiumItem, isCenter && styles.podiumCenter]}>
-                <Text style={styles.podiumMedal}>{medals[idx]}</Text>
+                <Ionicons name="trophy" size={idx === 0 ? 26 : 22} color={podiumBorderColor} />
                 <View style={[styles.podiumAvatar, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5', borderColor: podiumBorderColor }, isCenter && [styles.podiumAvatarCenter, { borderColor: podiumBorderColor }]]}>
                   <Text style={[styles.podiumAvatarText, { color: colors.p }, isCenter && { fontSize: 22 }]}>
                     {typeof s.avatar === 'string' && s.avatar.length <= 3 ? s.avatar : s.name?.charAt(0)}

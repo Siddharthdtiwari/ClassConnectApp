@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Modal, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,6 +8,12 @@ import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader, IconButton, HeaderButton, RowIcon } from '../../components/ui';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { cget } from '../../api/cache';
+import { useListView } from '../../components/ListTools';
 
 export default function BatchesScreen() {
   const { user } = useAuth();
@@ -27,7 +33,7 @@ export default function BatchesScreen() {
 
   const fetchBatches = async () => {
     try {
-      const response = await client.get('/teacher/batches');
+      const response = await cget('/teacher/batches');
       setBatches(response.data.batches || []);
     } catch (err) {
       console.error('Failed to fetch batches', err);
@@ -38,7 +44,7 @@ export default function BatchesScreen() {
 
   const handleSaveBatch = async () => {
     if (!name) {
-      Alert.alert('Error', 'Batch Name is required.');
+      notify('Error', 'Batch Name is required.');
       return;
     }
 
@@ -46,10 +52,10 @@ export default function BatchesScreen() {
     try {
       if (isEditing) {
         await client.put(`/teacher/batches/${editingId}`, { name, description, isActive });
-        Alert.alert('Success', 'Batch updated successfully!');
+        notify('Success', 'Batch updated successfully!');
       } else {
         await client.post('/teacher/batches', { name, description });
-        Alert.alert('Success', 'Batch created successfully!');
+        notify('Success', 'Batch created successfully!');
       }
       setShowModal(false);
       setName('');
@@ -58,7 +64,7 @@ export default function BatchesScreen() {
       setRefreshing(true);
       fetchBatches();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save batch');
+      notify('Error', err.response?.data?.error || 'Failed to save batch');
     } finally {
       setSaving(false);
     }
@@ -82,33 +88,29 @@ export default function BatchesScreen() {
     setShowModal(true);
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  const list = useListView(batches, { text: (b: any) => `${b.name} ${b.subject || ''}`, name: (b: any) => b.name || '' }, ['name'], 'Search batches');
+
+  if (loading) return <ScreenSkeleton />;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchBatches(); }} />}>
         
         {/* Header Banner */}
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.banner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bannerTitle}>Manage Batches</Text>
-            <Text style={styles.bannerSub}>Create and view all batches</Text>
-          </View>
-          <TouchableOpacity onPress={openAddModal} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
-            <Ionicons name="add" size={24} color={colors.pm} />
-          </TouchableOpacity>
-        </LinearGradient>
+        <ScreenHeader eyebrow="Create and view all batches" title="Batches" right={<HeaderButton label="+ Add" onPress={openAddModal} />} />
 
+        {list.tools}
         <Text style={[styles.sectionHeader, { color: colors.fg }]}>Active Batches ({batches.length})</Text>
+        {list.none}
 
         {batches.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Text style={{ fontSize: 48 }}>🏫</Text>
+            <Ionicons name="business-outline" size={48} color={colors.pt} />
             <Text style={[styles.emptyText, { color: colors.fdd }]}>No batches found.</Text>
           </View>
         ) : (
-          batches.map((batch: any, index: number) => (
-            <TouchableOpacity key={index} activeOpacity={0.7} onPress={() => openEditModal(batch)}>
+          list.rows.map((batch: any, index: number) => (
+            <TouchableOpacity accessibilityRole="button" key={index} activeOpacity={0.7} onPress={() => openEditModal(batch)}>
               <GlassCard style={[styles.card, batch.isActive === false && { opacity: 0.6 }]}>
                 <View style={{ flex: 1 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -136,9 +138,7 @@ export default function BatchesScreen() {
           <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: colors.fg }]}>{isEditing ? 'Edit Batch' : 'Create New Batch'}</Text>
-              <TouchableOpacity onPress={() => setShowModal(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
             </View>
 
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>BATCH NAME</Text>
@@ -148,7 +148,7 @@ export default function BatchesScreen() {
             <GlassInput value={description} onChangeText={setDescription} placeholder="Morning Batch..." />
 
             {isEditing && (
-              <TouchableOpacity 
+              <TouchableOpacity accessibilityRole="button" 
                 style={[styles.statusToggle, !isActive && styles.statusToggleInactive]} 
                 onPress={() => setIsActive(!isActive)}
               >

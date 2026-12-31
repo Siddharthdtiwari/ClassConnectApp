@@ -6,13 +6,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader, IconButton, HeaderButton } from '../../components/ui';
+import { ScreenSkeleton } from '../../components/ui';
+import { cget } from '../../api/cache';
 
 export default function ReportsScreen() {
   const { user } = useAuth();
   const [revenue, setRevenue] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState('Audit');
+  const [activeTab, setActiveTab] = useState('Revenue');
   const [auditLogs, setAuditLogs] = useState([]);
   const [commLogs, setCommLogs] = useState([]);
   const [consolidated, setConsolidated] = useState<Record<string, any>>({});
@@ -21,11 +24,13 @@ export default function ReportsScreen() {
 
   const fetchReports = async () => {
     try {
+      // One failing request (for example the audit log, which only admins may open) must not blank the whole screen.
+      const safe = (path: string) => cget(path).catch((e: any) => { console.warn('Reports: ' + path + ' failed', e?.response?.status); return { data: {} as any }; });
       const [revRes, auditRes, commRes, scoresRes] = await Promise.all([
-        client.get('/teacher/reports/revenue'),
-        client.get('/teacher/reports/audit'),
-        client.get('/teacher/reports/communications'),
-        client.get('/teacher/scores/consolidated')
+        safe('/teacher/reports/revenue'),
+        safe('/teacher/reports/audit'),
+        safe('/teacher/reports/communications'),
+        safe('/teacher/scores/consolidated')
       ]);
       setRevenue(revRes.data);
       setAuditLogs(auditRes.data.logs || []);
@@ -41,37 +46,34 @@ export default function ReportsScreen() {
 
   useEffect(() => { fetchReports(); }, []);
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchReports(); }} />}>
         
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.banner}>
-          <Text style={styles.bannerTitle}>System Reports</Text>
-          <Text style={styles.bannerSub}>Monitor activity and logs</Text>
-        </LinearGradient>
+        <ScreenHeader eyebrow="Monitor activity and logs" title="Reports" />
 
         <View style={[styles.tabContainer, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.5)' }]}>
-          <TouchableOpacity 
+          <TouchableOpacity accessibilityRole="button" 
             style={[styles.tab, activeTab === 'Revenue' && [styles.activeTab, { backgroundColor: isDark ? colors.bg2 : '#fff' }]]} 
             onPress={() => setActiveTab('Revenue')}
           >
             <Text style={[styles.tabText, { color: colors.fdd }, activeTab === 'Revenue' && [styles.activeTabText, { color: colors.p }]]}>Revenue</Text>
           </TouchableOpacity>
-          <TouchableOpacity 
+          <TouchableOpacity accessibilityRole="button" 
             style={[styles.tab, activeTab === 'Audit' && [styles.activeTab, { backgroundColor: isDark ? colors.bg2 : '#fff' }]]} 
             onPress={() => setActiveTab('Audit')}
           >
             <Text style={[styles.tabText, { color: colors.fdd }, activeTab === 'Audit' && [styles.activeTabText, { color: colors.p }]]}>Audit Logs</Text>
           </TouchableOpacity>
-          <TouchableOpacity
+          <TouchableOpacity accessibilityRole="button"
             style={[styles.tab, activeTab === 'Communications' && [styles.activeTab, { backgroundColor: isDark ? colors.bg2 : '#fff' }]]}
             onPress={() => setActiveTab('Communications')}
           >
             <Text style={[styles.tabText, { color: colors.fdd }, activeTab === 'Communications' && [styles.activeTabText, { color: colors.p }]]}>Comms</Text>
           </TouchableOpacity>
-          <TouchableOpacity
+          <TouchableOpacity accessibilityRole="button"
             style={[styles.tab, activeTab === 'Scores' && [styles.activeTab, { backgroundColor: isDark ? colors.bg2 : '#fff' }]]}
             onPress={() => setActiveTab('Scores')}
           >
@@ -83,7 +85,7 @@ export default function ReportsScreen() {
           <View>
             <GlassCard style={styles.revenueCard}>
               <Text style={[styles.cardTitle, { color: colors.fg }]}>Total Revenue</Text>
-              <Text style={[styles.revenueAmount, { color: colors.gt }]}>₹{revenue?.totalRevenue || 0}</Text>
+              <Text style={[styles.revenueAmount, { color: colors.gt }]}>₹{Number(revenue?.totalRevenue || 0).toLocaleString('en-IN')}</Text>
               <Text style={[styles.metaText, { color: colors.fdd }]}>From {revenue?.paymentCount || 0} successful payments</Text>
               
               <View style={styles.divider} />
@@ -121,7 +123,7 @@ export default function ReportsScreen() {
         ) : activeTab === 'Audit' ? (
           auditLogs.length === 0 ? (
             <View style={styles.emptyContainer}>
-              <Text style={{ fontSize: 40 }}>📝</Text>
+              <Ionicons name="create-outline" size={40} color={colors.pt} />
               <Text style={[styles.emptyText, { color: colors.fdd }]}>No audit logs found.</Text>
             </View>
           ) : (
@@ -141,7 +143,7 @@ export default function ReportsScreen() {
         ) : activeTab === 'Scores' ? (
           Object.keys(consolidated).length === 0 ? (
             <View style={styles.emptyContainer}>
-              <Text style={{ fontSize: 40 }}>📊</Text>
+              <Ionicons name="bar-chart-outline" size={40} color={colors.pt} />
               <Text style={[styles.emptyText, { color: colors.fdd }]}>No scores recorded yet.</Text>
             </View>
           ) : (
@@ -149,7 +151,7 @@ export default function ReportsScreen() {
               {/* Batch pills */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
                 {Object.keys(consolidated).map((name) => (
-                  <TouchableOpacity key={name} onPress={() => setScoresBatch(name)}
+                  <TouchableOpacity accessibilityRole="button" key={name} onPress={() => setScoresBatch(name)}
                     style={[styles.batchPill, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.8)', borderColor: colors.b }, scoresBatch === name && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                     <Text style={[styles.batchPillText, { color: colors.fdd }, scoresBatch === name && { color: '#fff' }]}>{name}</Text>
                   </TouchableOpacity>
@@ -202,7 +204,7 @@ export default function ReportsScreen() {
         ) : (
           commLogs.length === 0 ? (
             <View style={styles.emptyContainer}>
-              <Text style={{ fontSize: 40 }}>💬</Text>
+              <Ionicons name="chatbubbles-outline" size={40} color={colors.pt} />
               <Text style={[styles.emptyText, { color: colors.fdd }]}>No communication logs found.</Text>
             </View>
           ) : (

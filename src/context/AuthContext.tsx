@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import client from '../api/client';
+import { setCacheScope, prefetchFor, clearCache } from '../api/cache';
 
 type UserRole = 'student' | 'teacher';
 
@@ -41,7 +42,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         }
         
         if (token && userDataStr) {
-          setUser(JSON.parse(userDataStr));
+          const u = JSON.parse(userDataStr);
+          setCacheScope(String(u.id || ''));
+          setUser(u);
+          prefetchFor(u.role);
         }
       } catch (e) {
         console.error('Failed to load auth state', e);
@@ -60,7 +64,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       await SecureStore.setItemAsync('userToken', token);
       await SecureStore.setItemAsync('userData', JSON.stringify(userData));
     }
+    setCacheScope(String(userData.id || ''));
     setUser(userData);
+    prefetchFor(userData.role);
   };
 
   const logout = async () => {
@@ -72,6 +78,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       await SecureStore.deleteItemAsync('userData');
     }
     setUser(null);
+    setCacheScope('');
+    clearCache();
   };
 
   return (

@@ -5,6 +5,8 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader } from '../../components/ui';
+import { BRAND } from '../../brand';
 
 export default function MoreScreen() {
   const { user, logout } = useAuth();
@@ -15,30 +17,36 @@ export default function MoreScreen() {
   const studentMenuItems = [
     { icon: 'person-outline' as const, title: 'My Profile', subtitle: 'View and edit your profile', route: '/(tabs)/profile' },
     { icon: 'trophy-outline' as const, title: 'Leaderboard', subtitle: 'See rankings and points', route: '/(tabs)/leaderboard' },
-    { icon: 'clipboard-outline' as const, title: 'Attendance', subtitle: 'View your attendance history', route: '/(tabs)/attendance' },
     { icon: 'calendar-outline' as const, title: 'Exam Timetable', subtitle: 'View upcoming exams', route: '/(tabs)/timetable' },
     { icon: 'book-outline' as const, title: 'Study Materials', subtitle: 'Access notes and resources', route: '/(tabs)/content' },
     { icon: 'bulb-outline' as const, title: 'Free Solutions', subtitle: 'Access premium generated solutions', route: '/(tabs)/solutions' },
     { icon: 'library-outline' as const, title: 'Syllabus Tracker', subtitle: 'Track chapter progress', route: '/(tabs)/syllabus' },
+    { icon: 'create-outline' as const, title: 'Take Test', subtitle: 'Online tests from your teacher', route: '/(tabs)/take_test' },
   ];
 
   const teacherMenuItems = [
     { icon: 'person-outline' as const, title: 'My Profile', subtitle: 'View your teacher profile', route: '/(tabs)/profile' },
+    { icon: 'people-outline' as const, title: 'Students', subtitle: 'Add, edit and manage students', route: '/(tabs)/students' },
     { icon: 'calendar-outline' as const, title: 'Exam Timetable', subtitle: 'Set exam schedules', route: '/(tabs)/timetable' },
     { icon: 'book-outline' as const, title: 'Study Materials', subtitle: 'Upload and manage resources', route: '/(tabs)/content' },
     { icon: 'bulb-outline' as const, title: 'Free Solutions', subtitle: 'Access premium generated solutions', route: '/(tabs)/solutions' },
     { icon: 'business-outline' as const, title: 'Manage Batches', subtitle: 'Create and view all batches', route: '/(tabs)/batches' },
-    { icon: 'people-outline' as const, title: 'Manage Students', subtitle: 'Register and view students', route: '/(tabs)/students' },
     { icon: 'school-outline' as const, title: 'Manage Teachers', subtitle: 'Add new co-teachers', route: '/(tabs)/teachers' },
     { icon: 'library-outline' as const, title: 'Syllabus Tracker', subtitle: 'Update chapter progress', route: '/(tabs)/syllabus' },
     { icon: 'stats-chart-outline' as const, title: 'Reports & Analytics', subtitle: 'Revenue and audit logs', route: '/(tabs)/reports' },
+    { icon: 'hardware-chip-outline' as const, title: 'Generate Paper', subtitle: 'Make a question paper with AI', route: '/(tabs)/tests?ai=1' },
+    { icon: 'wallet-outline' as const, title: 'Finance & Salaries', subtitle: 'Income, expenses and salaries', route: '/(tabs)/money' },
+    { icon: 'calendar-number-outline' as const, title: 'Detailed Attendance', subtitle: 'Days present per student', route: '/(tabs)/attendance_detail' },
+    { icon: 'documents-outline' as const, title: 'Bulk Tests', subtitle: 'Create many tests at once', route: '/(tabs)/bulk_tests' },
+    { icon: 'people-circle-outline' as const, title: 'Bulk Add Students', subtitle: 'Add many students at once', route: '/(tabs)/bulk_students' },
   ];
 
   const menuItems = isTeacher ? teacherMenuItems : studentMenuItems;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-    <ScrollView contentContainerStyle={{ paddingBottom: 100, paddingTop: 56 }}>
+    <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
+      <ScreenHeader eyebrow="Menu" title="More" />
       {/* User Card */}
       <GlassCard style={styles.userCard}>
         <View style={[styles.avatar, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5', borderColor: colors.b }]}>
@@ -46,14 +54,14 @@ export default function MoreScreen() {
         </View>
         <View style={{ marginLeft: 16, flex: 1 }}>
           <Text style={[styles.userName, { color: colors.fg }]}>{user?.name}</Text>
-          <Text style={[styles.userRole, { color: colors.fdd }]}>{isTeacher ? '🎓 Teacher' : '📖 Student'}</Text>
+          <Text style={[styles.userRole, { color: colors.fdd }]}>{isTeacher ? 'Faculty' : 'Student'}</Text>
         </View>
       </GlassCard>
 
       {/* Menu Items */}
       <GlassCard style={styles.menuCard}>
         {menuItems.map((item, index) => (
-          <TouchableOpacity
+          <TouchableOpacity accessibilityRole="button"
             key={index}
             style={[styles.menuItem, index < menuItems.length - 1 && { borderBottomWidth: 1, borderBottomColor: colors.b }]}
             onPress={() => { try { router.push(item.route as any); } catch (e) {} }}
@@ -69,12 +77,12 @@ export default function MoreScreen() {
       </GlassCard>
 
       {/* Logout */}
-      <TouchableOpacity style={[styles.logoutButton, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.80)' }]} onPress={logout}>
+      <TouchableOpacity accessibilityRole="button" style={[styles.logoutButton, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.80)' }]} onPress={logout}>
         <Ionicons name="log-out-outline" size={20} color={colors.rt} />
         <Text style={[styles.logoutText, { color: colors.rt }]}>LOG OUT</Text>
       </TouchableOpacity>
 
-      <Text style={[styles.versionText, { color: colors.fdd }]}>ClassConnect v1.0.0</Text>
+      <Text style={[styles.versionText, { color: colors.fdd }]}>{BRAND.appName} v1.0.0</Text>
     </ScrollView>
     </View>
   );

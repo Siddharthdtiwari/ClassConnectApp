@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Modal, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,6 +8,11 @@ import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader, RowIcon } from '../../components/ui';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { cget } from '../../api/cache';
 
 export default function ProfileScreen() {
   const { user } = useAuth();
@@ -31,8 +36,8 @@ export default function ProfileScreen() {
         // discard data from the other. Dashboard has rank/attendance/points;
         // profile has email/mobileNo/monthlyFee.
         const [dashRes, profileRes] = await Promise.allSettled([
-          client.get('/student/dashboard'),
-          client.get('/student/profile'),
+          cget('/student/dashboard'),
+          cget('/student/profile'),
         ]);
 
         const d = dashRes.status === 'fulfilled' ? dashRes.value.data : null;
@@ -57,7 +62,7 @@ export default function ProfileScreen() {
         });
       } else {
         // Teacher — use dashboard endpoint
-        const response = await client.get('/teacher/dashboard');
+        const response = await cget('/teacher/dashboard');
         const d = response.data;
         setProfile({
           name: d.teacher?.name,
@@ -97,17 +102,17 @@ export default function ProfileScreen() {
         mobileNo: editMobile,
         password: editPassword || undefined
       });
-      Alert.alert('Success', 'Profile updated successfully!');
+      notify('Success', 'Profile updated successfully!');
       setShowEdit(false);
       fetchProfile();
     } catch (err) {
-      Alert.alert('Error', 'Failed to update profile');
+      notify('Error', 'Failed to update profile');
     } finally {
       setSaving(false);
     }
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   const isStudent = user?.role === 'student';
   const name = profile?.name || user?.name;
@@ -118,13 +123,13 @@ export default function ProfileScreen() {
     { icon: 'call-outline' as const, label: 'Mobile', value: profile?.mobileNo || 'Not registered' },
     { icon: 'layers-outline' as const, label: 'Batch', value: profile?.batch?.name || 'Unassigned' },
     { icon: 'cash-outline' as const, label: 'Monthly Fee', value: profile?.monthlyFee != null ? `₹${Number(profile.monthlyFee).toLocaleString()}` : '—' },
-    { icon: 'star-outline' as const, label: 'Points', value: `${Math.trunc(profile?.points || 0)} ⭐` },
+    { icon: 'star-outline' as const, label: 'Points', value: `${Math.trunc(profile?.points || 0)}` },
     { icon: 'trophy-outline' as const, label: 'Rank', value: profile?.rank ? `#${profile.rank}` : '—' },
     { icon: 'calendar-outline' as const, label: 'Attendance', value: profile?.attendance ? `${profile.attendance}%` : '—' },
   ];
 
   const teacherFields = [
-    { icon: 'id-card-outline' as const, label: 'Teacher ID', value: profile?.teacherId || user?.teacherId },
+    { icon: 'id-card-outline' as const, label: 'Faculty ID', value: profile?.teacherId || user?.teacherId },
     { icon: 'people-outline' as const, label: 'Total Students', value: `${profile?.totalStudents || 0}` },
     { icon: 'layers-outline' as const, label: 'Active Batches', value: `${profile?.totalBatches || 0}` },
   ];
@@ -134,9 +139,10 @@ export default function ProfileScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
     <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchProfile(); }} />}>
+      <ScreenHeader eyebrow={isStudent ? 'Student' : 'Faculty'} title="Profile" />
       {/* Profile Header */}
       <GlassCard style={styles.headerCard}>
-        <TouchableOpacity style={[styles.editBtn, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5' }]} onPress={openEditModal}>
+        <TouchableOpacity accessibilityRole="button" style={[styles.editBtn, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5' }]} onPress={openEditModal}>
           <Ionicons name="pencil" size={18} color={colors.p} />
         </TouchableOpacity>
         
@@ -146,7 +152,7 @@ export default function ProfileScreen() {
         <Text style={[styles.name, { color: colors.fg }]}>{name}</Text>
         <View style={[styles.roleBadge, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5', borderColor: isDark ? colors.b : 'rgba(93,58,155,0.20)' }]}>
           <Text style={[styles.roleText, { color: colors.p }]}>
-            {isStudent ? `Batch: ${profile?.batch?.name || 'Unassigned'}` : '🎓 Teacher'}
+            {isStudent ? `Batch: ${profile?.batch?.name || 'Unassigned'}` : 'Faculty'}
           </Text>
         </View>
         <Text style={[styles.idText, { color: colors.fdd }]}>ID: {isStudent ? profile?.studentId || user?.studentId : profile?.teacherId || user?.teacherId}</Text>
@@ -160,7 +166,7 @@ export default function ProfileScreen() {
               <Ionicons name={field.icon} size={20} color={colors.fdd} />
               <Text style={[styles.infoLabel, { color: colors.fdd }]}>{field.label}</Text>
             </View>
-            <Text style={[styles.infoValue, { color: colors.p }]}>{field.value}</Text>
+            <Text style={[styles.infoValue, { color: colors.p }]} {...(field.label === 'Email' ? { adjustsFontSizeToFit: true, numberOfLines: 1, minimumFontScale: 0.7 } : {})}>{field.value}</Text>
           </View>
         ))}
       </GlassCard>
@@ -171,9 +177,7 @@ export default function ProfileScreen() {
           <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: colors.fg }]}>Edit Profile</Text>
-              <TouchableOpacity onPress={() => setShowEdit(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowEdit(false)} />
             </View>
 
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>FULL NAME</Text>

@@ -6,6 +6,9 @@ import client from '../../api/client';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { notify } from '../../utils/notify';
+import { cget } from '../../api/cache';
+import { ScrollHint } from '../../components/ui';
 
 export default function BulkFeesScreen() {
   const router = useRouter();
@@ -17,19 +20,19 @@ export default function BulkFeesScreen() {
   const [feeMatrix, setFeeMatrix] = useState<Record<string, Record<string, any>>>({});
   const [hasChanges, setHasChanges] = useState(false);
   const [globalMethod, setGlobalMethod] = useState('UPI');
-  const [globalDate, setGlobalDate] = useState(new Date().toISOString().split('T')[0]);
+  const [globalDate, setGlobalDate] = useState(new Date(Date.now() + 19800000).toISOString().split('T')[0]);
   const { colors, isDark } = useTheme();
 
   const fetchBulkFees = async () => {
     try {
       setLoading(true);
-      const res = await client.get(`/teacher/bulk_fees`);
+      const res = await cget(`/teacher/bulk_fees`);
       setData(res.data);
       setFeeMatrix(res.data.feeMap || {});
       setHasChanges(false);
     } catch (err) {
       console.error(err);
-      Alert.alert('Error', 'Failed to fetch bulk fees');
+      notify('Error', 'Failed to fetch bulk fees');
     } finally {
       setLoading(false);
     }
@@ -102,14 +105,14 @@ export default function BulkFeesScreen() {
 
       if (updates.length > 0) {
         await client.post('/teacher/bulk_save', { updates });
-        Alert.alert('Success', 'Bulk fees saved!');
+        notify('Success', 'Bulk fees saved!');
         fetchBulkFees();
       } else {
-        Alert.alert('Info', 'No changes to save.');
+        notify('Info', 'No changes to save.');
         setHasChanges(false);
       }
     } catch (err) {
-      Alert.alert('Error', 'Failed to save bulk fees');
+      notify('Error', 'Failed to save bulk fees');
     } finally {
       setSaving(false);
     }
@@ -122,19 +125,19 @@ export default function BulkFeesScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <View style={[styles.header, { backgroundColor: isDark ? colors.bg2 : '#fff', borderBottomColor: colors.b }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <TouchableOpacity accessibilityRole="button" onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={colors.fg} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.fg }]}>Bulk Fees</Text>
           <Text style={[styles.subtitle, { color: colors.fdd }]}>Matrix Payments Ledger</Text>
         </View>
-        <TouchableOpacity 
+        <TouchableOpacity accessibilityRole="button" 
           onPress={handleSave} 
           disabled={!hasChanges || saving}
           style={[styles.saveBtn, { backgroundColor: colors.pm }, (!hasChanges || saving) && { opacity: 0.5 }]}
         >
-          {saving ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.saveBtnText}>Commit ✓</Text>}
+          {saving ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.saveBtnText}>Commit</Text>}
         </TouchableOpacity>
       </View>
 
@@ -143,7 +146,7 @@ export default function BulkFeesScreen() {
           <Text style={[styles.controlLabel, { color: colors.fdd }]}>DEFAULT METHOD</Text>
           <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
             {['Cash', 'UPI', 'Razorpay'].map(m => (
-              <TouchableOpacity key={m} onPress={() => setGlobalMethod(m)} style={[styles.pill, { backgroundColor: colors.bgc }, globalMethod === m && { backgroundColor: colors.pm }]}>
+              <TouchableOpacity accessibilityRole="button" key={m} onPress={() => setGlobalMethod(m)} style={[styles.pill, { backgroundColor: colors.bgc }, globalMethod === m && { backgroundColor: colors.pm }]}>
                 <Text style={[styles.pillText, { color: colors.p }, globalMethod === m && { color: '#fff' }]}>{m}</Text>
               </TouchableOpacity>
             ))}
@@ -155,7 +158,8 @@ export default function BulkFeesScreen() {
         </GlassCard>
       </View>
 
-      <ScrollView horizontal bounces={false} contentContainerStyle={{ padding: 16 }}>
+      <ScrollHint />
+        <ScrollView horizontal bounces={false} contentContainerStyle={{ padding: 16 }}>
         <ScrollView bounces={false}>
           <GlassCard style={[styles.table, { padding: 0 }]} intensity={isDark ? 40 : 20}>
             {/* Header Row */}
@@ -225,7 +229,7 @@ export default function BulkFeesScreen() {
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', paddingTop: 60, paddingHorizontal: 16, paddingBottom: 16, borderBottomWidth: 1 },
-  backBtn: { marginRight: 16 },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   title: { fontFamily: 'Unbounded_700Bold', fontSize: 18 },
   subtitle: { fontFamily: 'SpaceMono_400Regular', fontSize: 11 },
   saveBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },
@@ -253,6 +257,6 @@ const styles = StyleSheet.create({
   rupee: { fontFamily: 'Inter_700Bold', fontSize: 12, position: 'absolute', left: 4 },
   amountInput: { flex: 1, fontFamily: 'Inter_600SemiBold', fontSize: 13, paddingLeft: 16, paddingVertical: 2, borderBottomWidth: 1 },
   metaRow: { flexDirection: 'row', gap: 4, marginTop: 4 },
-  methodInput: { flex: 1, fontFamily: 'SpaceMono_400Regular', fontSize: 9, padding: 0 },
-  dateCellInput: { flex: 1.5, fontFamily: 'SpaceMono_400Regular', fontSize: 9, padding: 0 },
+  methodInput: { flex: 1, minWidth: 0, fontFamily: 'SpaceMono_400Regular', fontSize: 9, padding: 0 },
+  dateCellInput: { flex: 1.5, minWidth: 0, fontFamily: 'SpaceMono_400Regular', fontSize: 9, padding: 0 },
 });

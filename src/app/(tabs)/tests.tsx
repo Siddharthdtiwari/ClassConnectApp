@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Modal, TextInput, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -11,6 +11,17 @@ import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { ScreenHeader, IconButton, RowIcon } from '../../components/ui';
+import { swrGet } from '../../api/cache';
+import { sortItems, SortMode } from '../../utils/sort';
+import { SortChips } from '../../components/ui';
+import { openDoc } from '../../utils/docs';
+import { WEB_URL } from '../../api/client';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { deleteWithUndo } from '../../utils/deleteUndo';
+import { useLocalSearchParams } from 'expo-router';
 
 export default function TestsScreen() {
   const { user } = useAuth();
@@ -29,7 +40,9 @@ export default function TestsScreen() {
   const [saving, setSaving] = useState(false);
 
   // AI Paper Generation
+  const params = useLocalSearchParams<{ ai?: string }>();
   const [showAiModal, setShowAiModal] = useState(false);
+  useEffect(() => { if (params.ai) setShowAiModal(true); }, [params.ai]);
   const [aiTopic, setAiTopic] = useState('');
   const [aiDifficulty, setAiDifficulty] = useState('Medium');
   const [aiContext, setAiContext] = useState('');
@@ -47,19 +60,18 @@ export default function TestsScreen() {
   const [studentScores, setStudentScores] = useState<Record<string, string>>({});
   const [activeSubject, setActiveSubject] = useState<string>('overall');
   const { colors, isDark } = useTheme();
+  const [sortMode, setSortMode] = useState<SortMode>('name');
 
   const fetchData = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/scores' : '/teacher/tests';
-      const response = await client.get(endpoint);
-      setData(response.data);
+      await swrGet(endpoint, (d: any) => { setData(d); setLoading(false); });
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch test data', err);
@@ -70,7 +82,7 @@ export default function TestsScreen() {
 
   const handleSaveTest = async () => {
     if (!subject || !testDate || !totalMarks) {
-      Alert.alert('Error', 'Subject, Date, and Total Marks are required.');
+      notify('Error', 'Subject, Date, and Total Marks are required.');
       return;
     }
 
@@ -93,42 +105,40 @@ export default function TestsScreen() {
         await client.put(`/teacher/tests/${editingId}`, {
           subject, testDate, totalMarks: Number(totalMarks)
         });
-        Alert.alert('Success', 'Test updated successfully!');
+        notify('Success', 'Test updated successfully!');
       } else {
         await client.post('/teacher/tests', formData, { 
           headers: { 'Content-Type': 'multipart/form-data' } 
         });
-        Alert.alert('Success', 'Test created successfully!');
+        notify('Success', 'Test created successfully!');
       }
       setShowModal(false);
       setSubject(''); setTestDate(''); setTotalMarks(''); setTestFile(null);
       setRefreshing(true);
       fetchData();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save test');
+      notify('Error', err.response?.data?.error || 'Failed to save test');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteTest = async (testId: string) => {
-    Alert.alert('Confirm Delete', 'Are you sure you want to delete this test?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: async () => {
-        try {
-          await client.delete(`/teacher/tests/${testId}`);
-          setRefreshing(true);
-          fetchData();
-        } catch (err) {
-          Alert.alert('Error', 'Failed to delete test');
-        }
-      }}
-    ]);
+  const handleDeleteTest = (testId: string) => {
+    const t = (data?.tests || []).find((x: any) => x._id === testId);
+    const prev = data;
+    deleteWithUndo({
+      kind: 'test', name: `${t?.testName || t?.subject || 'Test'}${t?.testName && t?.subject ? ' (' + t.subject + ')' : ''}`,
+      detail: 'Every mark entered for it is deleted too.',
+      remove: () => setData({ ...data, tests: (data?.tests || []).filter((x: any) => x._id !== testId) }),
+      restore: () => setData(prev),
+      commit: () => client.delete(`/teacher/tests/${testId}`),
+      after: () => fetchData(),
+    });
   };
 
   const handleAiGenerate = async () => {
     if (!subject || !aiContext.trim()) {
-      Alert.alert('Error', 'Subject and textbook context are required — paste the chapter text or questions the paper should be based on.');
+      notify('Error', 'Subject and textbook context are required — paste the chapter text or questions the paper should be based on.');
       return;
     }
     setGenerating(true);
@@ -147,7 +157,7 @@ export default function TestsScreen() {
       setShowAiModal(false);
       setShowPaperViewer(true);
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.message || 'Failed to generate paper');
+      notify('Error', err.response?.data?.message || 'Failed to generate paper');
     } finally {
       setGenerating(false);
     }
@@ -190,7 +200,7 @@ export default function TestsScreen() {
       setStudentScores(initialScores);
     } catch (err) {
       console.error('Failed to load scores', err);
-      Alert.alert('Error', 'Failed to load student list');
+      notify('Error', 'Failed to load student list');
       setShowScoreModal(false);
     }
   };
@@ -205,18 +215,18 @@ export default function TestsScreen() {
     setSaving(true);
     try {
       await client.post(`/teacher/scores/${selectedTest._id}`, { scores: scoresArray });
-      Alert.alert('Success', 'Scores updated successfully!');
+      notify('Success', 'Scores updated successfully!');
       setShowScoreModal(false);
       setRefreshing(true);
       fetchData();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save scores');
+      notify('Error', err.response?.data?.error || 'Failed to save scores');
     } finally {
       setSaving(false);
     }
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   if (user?.role === 'student') {
     const scoresBySubject = data?.scoresBySubject || {};
@@ -233,6 +243,8 @@ export default function TestsScreen() {
     } else {
       activeTests = (scoresBySubject[activeSubject] || []).map((t: any) => ({ ...t, subject: activeSubject }));
     }
+
+    activeTests = sortItems(activeTests, sortMode, { name: (t: any) => t.testName || '', date: (t: any) => t.testDate, score: (t: any) => (Number(t.score) / (Number(t.total) || 100)) });
 
     // Summary stats
     const totalTests = activeTests.length;
@@ -254,13 +266,14 @@ export default function TestsScreen() {
 
     return (
       <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 100, paddingTop: 56 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchData(); }} />}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 100, paddingTop: 0 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchData(); }} />}>
+        <ScreenHeader eyebrow="Your results" title="Scores" />
 
         {/* Subject Filter Pills */}
         <View style={{ paddingHorizontal: 16, marginBottom: 16 }}>
           <Text style={[styles.filterLabel, { color: colors.fdd, borderBottomColor: colors.bd }]}>FILTER BY SUBJECT</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
-            <TouchableOpacity
+            <TouchableOpacity accessibilityRole="button"
               onPress={() => setActiveSubject('overall')}
               style={[styles.filterPill, { borderColor: colors.b, backgroundColor: colors.bgc },
                 activeSubject === 'overall' && { backgroundColor: colors.p, borderColor: colors.p }]}
@@ -269,7 +282,7 @@ export default function TestsScreen() {
                 activeSubject === 'overall' && { color: '#ffffff' }]}>OVERALL</Text>
             </TouchableOpacity>
             {subjects.map((sub) => (
-              <TouchableOpacity
+              <TouchableOpacity accessibilityRole="button"
                 key={sub}
                 onPress={() => setActiveSubject(sub)}
                 style={[styles.filterPill, { borderColor: colors.b, backgroundColor: colors.bgc },
@@ -281,6 +294,8 @@ export default function TestsScreen() {
             ))}
           </ScrollView>
         </View>
+
+        <SortChips value={sortMode} onChange={setSortMode} options={[{ key: 'name', label: 'Name' }, { key: 'number', label: 'Number' }, { key: 'newest', label: 'Newest' }, { key: 'score', label: 'Top score' }]} />
 
         {/* Summary Stats */}
         <View style={{ flexDirection: 'row', paddingHorizontal: 16, marginBottom: 16, gap: 10 }}>
@@ -333,6 +348,11 @@ export default function TestsScreen() {
                         <View style={[styles.subjectTag, { backgroundColor: isDark ? 'rgba(124,58,237,0.15)' : 'rgba(124,58,237,0.08)', borderColor: isDark ? 'rgba(124,58,237,0.30)' : 'rgba(124,58,237,0.15)' }]}>
                           <Text style={[styles.subjectTagText, { color: colors.pt }]}>{score.subject}</Text>
                         </View>
+                        {score.hasPaper && score.testId ? (
+                          <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}/public/test/${score.testId}/${score.sig}`, score.testName)} style={[styles.subjectTag, { borderColor: colors.b, backgroundColor: colors.bg2, flexDirection: 'row', alignItems: 'center', gap: 4 }]} accessibilityLabel="View question paper">
+                            <Ionicons name="document-text-outline" size={12} color={colors.pt} /><Text style={[styles.subjectTagText, { color: colors.pt }]}>Paper</Text>
+                          </TouchableOpacity>
+                        ) : null}
                         {score.topic && score.topic !== 'No topic' && (
                           <Text style={[styles.topicText, { color: colors.fd }]}>TOPIC: <Text style={{ fontFamily: 'Inter_600SemiBold', color: colors.fg }}>{score.topic}</Text></Text>
                         )}
@@ -359,31 +379,25 @@ export default function TestsScreen() {
   }
 
   const allTests = data?.tests || [];
-  const tests = selectedBatch
+  const tests = sortItems(selectedBatch
     ? allTests.filter((t: any) => (typeof t.batch === 'object' ? t.batch._id === selectedBatch : t.batch === selectedBatch))
-    : allTests;
+    : allTests, sortMode === 'score' ? 'name' : sortMode, { name: (t: any) => t.testName || t.subject || '', date: (t: any) => t.testDate });
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchData(); }} />}>
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.teacherBanner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.teacherBannerTitle}>Test Management</Text>
-            <Text style={styles.teacherBannerSub}>Create tests & enter scores</Text>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity onPress={() => setShowAiModal(true)} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
-              <Ionicons name="hardware-chip-outline" size={20} color={colors.pm} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={openAddModal} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
-              <Ionicons name="add" size={24} color={colors.pm} />
-            </TouchableOpacity>
-          </View>
-        </LinearGradient>
+        <ScreenHeader
+          eyebrow="Create tests and enter scores"
+          title="Tests"
+          right={<View style={{ flexDirection: 'row', gap: 8 }}>
+            <IconButton name="hardware-chip-outline" label="Generate a paper with AI" onPress={() => setShowAiModal(true)} />
+            <IconButton name="add" label="Add a test" onPress={openAddModal} />
+          </View>}
+        />
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
           {batches.map((batch) => (
-            <TouchableOpacity
+            <TouchableOpacity accessibilityRole="button"
               key={batch._id}
               onPress={() => setSelectedBatch(batch._id)}
               style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === batch._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}
@@ -395,33 +409,31 @@ export default function TestsScreen() {
           ))}
         </ScrollView>
 
+        <SortChips value={sortMode === 'score' ? 'name' : sortMode} onChange={setSortMode} options={[{ key: 'name', label: 'Name' }, { key: 'number', label: 'Number' }, { key: 'newest', label: 'Newest' }, { key: 'oldest', label: 'Oldest' }]} />
+
         {tests.length === 0 ? (
           <Text style={[styles.emptyText, { color: colors.fdd }]}>No tests found for this batch.</Text>
         ) : (
           tests.map((test: any, index: number) => (
             <GlassCard key={index} style={[styles.scoreCard, { marginHorizontal: 16 }]}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.testName, { color: colors.fg }]}>{test.subject}</Text>
-                <Text style={[styles.testTopic, { color: colors.fdd }]}>{new Date(test.testDate).toLocaleDateString()}</Text>
+                <Text style={[styles.testName, { color: colors.fg }]} numberOfLines={2}>{test.testName || test.subject}</Text>
+                <Text style={[styles.testTopic, { color: colors.fdd }]}>{[test.testName ? test.subject : '', new Date(test.testDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })].filter(Boolean).join('  ·  ')}</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <View style={[styles.marksBadge, { backgroundColor: isDark ? 'rgba(124,58,237,0.1)' : '#EDE8F5' }]}>
                   <Text style={[styles.marksText, { color: colors.p }]}>{test.totalMarks}m</Text>
                 </View>
-                <TouchableOpacity onPress={() => openScoreModal(test)} style={[styles.enterScoreBtn, { backgroundColor: colors.pm }]}>
+                <TouchableOpacity accessibilityRole="button" onPress={() => openScoreModal(test)} style={[styles.enterScoreBtn, { backgroundColor: colors.pm }]}>
                   <Text style={styles.enterScoreBtnText}>SCORES</Text>
                 </TouchableOpacity>
-                {test.fileUrl && (
-                  <TouchableOpacity onPress={() => openSafeUrl(test.fileUrl)}>
+                {test.hasPaper && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}/public/test/${test._id}/${test.sig}`, test.testName || test.subject)} accessibilityLabel="View question paper">
                     <Ionicons name="document-text" size={20} color={colors.p} />
                   </TouchableOpacity>
                 )}
-                <TouchableOpacity onPress={() => openEditModal(test)}>
-                  <Ionicons name="pencil" size={20} color={colors.fdd} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => handleDeleteTest(test._id)}>
-                  <Ionicons name="trash" size={20} color={colors.rt} />
-                </TouchableOpacity>
+                <RowIcon name="pencil" size={20} color={colors.fdd} label="Edit" onPress={() => openEditModal(test)} />
+                <RowIcon name="trash" size={20} color={colors.rt} label="Delete" onPress={() => handleDeleteTest(test._id)} />
               </View>
             </GlassCard>
           ))
@@ -434,9 +446,7 @@ export default function TestsScreen() {
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>{isEditing ? 'Edit Test' : 'Create New Test'}</Text>
-                <TouchableOpacity onPress={() => setShowModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
+                <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
               </View>
 
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>SUBJECT</Text>
@@ -449,7 +459,7 @@ export default function TestsScreen() {
               <GlassInput value={totalMarks} onChangeText={setTotalMarks} keyboardType="number-pad" placeholder="e.g. 50" />
 
               {!isEditing && (
-                <TouchableOpacity onPress={async () => {
+                <TouchableOpacity accessibilityRole="button" onPress={async () => {
                   try {
                     const res = await DocumentPicker.getDocumentAsync({ type: 'application/pdf' });
                     if (!res.canceled) setTestFile(res.assets[0]);
@@ -481,9 +491,7 @@ export default function TestsScreen() {
                   <Ionicons name="hardware-chip" size={20} color={colors.p} style={{ marginRight: 8 }} />
                   <Text style={[styles.modalTitle, { color: colors.fg }]}>AI Generate Paper</Text>
                 </View>
-                <TouchableOpacity onPress={() => setShowAiModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
+                <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowAiModal(false)} />
               </View>
 
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>SUBJECT</Text>
@@ -508,7 +516,7 @@ export default function TestsScreen() {
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>DIFFICULTY</Text>
               <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
                 {['Easy', 'Medium', 'Hard'].map(d => (
-                  <TouchableOpacity key={d} style={[styles.diffPill, { backgroundColor: colors.bgc, borderColor: colors.b }, aiDifficulty === d && { backgroundColor: colors.pm, borderColor: colors.pm }]} onPress={() => setAiDifficulty(d)}>
+                  <TouchableOpacity accessibilityRole="button" key={d} style={[styles.diffPill, { backgroundColor: colors.bgc, borderColor: colors.b }, aiDifficulty === d && { backgroundColor: colors.pm, borderColor: colors.pm }]} onPress={() => setAiDifficulty(d)}>
                     <Text style={[styles.diffPillText, { color: colors.fdd }, aiDifficulty === d && { color: '#fff' }]}>{d}</Text>
                   </TouchableOpacity>
                 ))}
@@ -534,9 +542,7 @@ export default function TestsScreen() {
                   <Text style={[styles.modalTitle, { color: colors.fg }]}>Enter Scores</Text>
                   <Text style={[styles.testTopic, { color: colors.fdd }]}>{selectedTest?.subject} • {selectedTest?.totalMarks} marks</Text>
                 </View>
-                <TouchableOpacity onPress={() => setShowScoreModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
+                <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowScoreModal(false)} />
               </View>
 
               {!scoreData ? (
@@ -580,9 +586,7 @@ export default function TestsScreen() {
         <View style={[styles.viewerContainer, { backgroundColor: isDark ? colors.bg2 : '#F5F1FC' }]}>
           <View style={[styles.viewerHeader, { backgroundColor: colors.bg2, borderBottomColor: colors.bd }]}>
             <Text style={[styles.viewerTitle, { color: colors.fg }]}>AI Generated Paper</Text>
-            <TouchableOpacity onPress={() => setShowPaperViewer(false)} style={styles.closeBtn}>
-              <Ionicons name="close" size={24} color={colors.fg} />
-            </TouchableOpacity>
+            <RowIcon name="close" size={24} color={colors.fg} label="Close" onPress={() => setShowPaperViewer(false)} />
           </View>
           {Platform.OS === 'web' ? (
             <ScrollView style={styles.viewerScroll}>
@@ -643,9 +647,9 @@ const styles = StyleSheet.create({
   // Section Header
   sectionHeader: { fontFamily: 'Unbounded_700Bold', fontSize: 16, marginBottom: 14, borderBottomWidth: 1, paddingBottom: 10 },
   // Teacher View
-  teacherBanner: { margin: 16, borderRadius: 20, padding: 24, marginBottom: 16, flexDirection: 'row', alignItems: 'center' },
-  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, color: '#fff' },
-  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 8, letterSpacing: 1 },
+  teacherBanner: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, flexDirection: 'row', alignItems: 'center' },
+  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, },
+  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 10, marginTop: 4, letterSpacing: 1.2, textTransform: 'uppercase' },
   addBtn: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   batchPill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, marginHorizontal: 4 },
   batchPillText: { fontFamily: 'SpaceMono_400Regular', fontSize: 12 },

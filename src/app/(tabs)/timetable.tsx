@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Modal, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,6 +8,11 @@ import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton, RowIcon } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { deleteWithUndo } from '../../utils/deleteUndo';
 
 export default function TimetableScreen() {
   const { user } = useAuth();
@@ -33,15 +38,13 @@ export default function TimetableScreen() {
   const fetchTimetable = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/timetable' : '/teacher/timetable';
-      const response = await client.get(endpoint);
-      setData(response.data);
+      await swrGet(endpoint, (d: any) => { setData(d); setLoading(false); });
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch timetable', err);
@@ -52,7 +55,7 @@ export default function TimetableScreen() {
 
   const handleSaveEntry = async () => {
     if (!examDate || !subject) {
-      Alert.alert('Error', 'Date and Subject are required.');
+      notify('Error', 'Date and Subject are required.');
       return;
     }
 
@@ -62,38 +65,35 @@ export default function TimetableScreen() {
         await client.put(`/teacher/timetable/${editingId}`, {
           examDate, subject, examType, chapters
         });
-        Alert.alert('Success', 'Timetable updated successfully!');
+        notify('Success', 'Timetable updated successfully!');
       } else {
         await client.post('/teacher/timetable', {
           batchId: selectedBatch,
           examDate, subject, examType, chapters
         });
-        Alert.alert('Success', 'Timetable entry added successfully!');
+        notify('Success', 'Timetable entry added successfully!');
       }
       setShowModal(false);
       setExamDate(''); setSubject(''); setExamType(''); setChapters('');
       setRefreshing(true);
       fetchTimetable();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to save timetable entry');
+      notify('Error', err.response?.data?.error || 'Failed to save timetable entry');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteEntry = async (id: string) => {
-    Alert.alert('Confirm Delete', 'Are you sure you want to delete this exam?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: async () => {
-        try {
-          await client.delete(`/teacher/timetable/${id}`);
-          setRefreshing(true);
-          fetchTimetable();
-        } catch (err) {
-          Alert.alert('Error', 'Failed to delete exam');
-        }
-      }}
-    ]);
+  const handleDeleteEntry = (id: string) => {
+    const e = (data?.entries || []).find((x: any) => x._id === id);
+    const prev = data;
+    deleteWithUndo({
+      kind: 'exam', name: `${e?.subject || 'Exam'}${e?.examDate || e?.date ? ' on ' + new Date(e.examDate || e.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`,
+      remove: () => setData({ ...data, entries: (data?.entries || []).filter((x: any) => x._id !== id) }),
+      restore: () => setData(prev),
+      commit: () => client.delete(`/teacher/timetable/${id}`),
+      after: () => fetchTimetable(),
+    });
   };
 
   const openEditModal = (entry: any) => {
@@ -116,7 +116,7 @@ export default function TimetableScreen() {
     setShowModal(true);
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  if (loading) return <ScreenSkeleton />;
 
   const allEntries = data?.entries || [];
   const entries = user?.role === 'teacher' && selectedBatch
@@ -133,22 +133,22 @@ export default function TimetableScreen() {
         
         {/* Teacher Banner */}
         {user?.role === 'teacher' && (
-          <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.teacherBanner}>
+          <View style={styles.teacherBanner}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.teacherBannerTitle}>Exam Schedule</Text>
-              <Text style={styles.teacherBannerSub}>Manage timetable and syllabus</Text>
+              <Text style={[styles.teacherBannerTitle, { color: colors.fg }]}>Exam Schedule</Text>
+              <Text style={[styles.teacherBannerSub, { color: colors.fdd }]}>Manage timetable and syllabus</Text>
             </View>
-            <TouchableOpacity onPress={openAddModal} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
+            <TouchableOpacity accessibilityRole="button" onPress={openAddModal} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
               <Ionicons name="add" size={24} color={colors.pm} />
             </TouchableOpacity>
-          </LinearGradient>
+          </View>
         )}
 
         {/* Batch Selector for Teacher */}
         {user?.role === 'teacher' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
             {batches.map((batch) => (
-              <TouchableOpacity
+              <TouchableOpacity accessibilityRole="button"
                 key={batch._id}
                 onPress={() => setSelectedBatch(batch._id)}
                 style={[styles.batchPill, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.8)', borderColor: colors.b }, selectedBatch === batch._id && [styles.batchPillActive, { backgroundColor: colors.pm, borderColor: colors.pm }]]}
@@ -164,7 +164,7 @@ export default function TimetableScreen() {
         {/* Upcoming */}
         {upcoming.length > 0 && (
           <View style={{ marginTop: 16 }}>
-            <Text style={[styles.sectionHeader, { color: colors.fg }]}>📅 Upcoming Exams</Text>
+            <Text style={[styles.sectionHeader, { color: colors.fg }]}>Upcoming Exams</Text>
             {upcoming.map((entry: any, index: number) => (
               <GlassCard key={index} style={[styles.examCard, { padding: 0 }]}>
                 <View style={[styles.dateBox, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5' }]}>
@@ -174,16 +174,12 @@ export default function TimetableScreen() {
                 <View style={styles.examInfo}>
                   <Text style={[styles.examSubject, { color: colors.fg }]}>{entry.subject}</Text>
                   <Text style={[styles.examType, { color: colors.fdd }]}>{entry.examType}</Text>
-                  <Text style={[styles.examChapters, { color: colors.pm }]}>📖 {entry.chapters || 'All chapters'}</Text>
+                  <Text style={[styles.examChapters, { color: colors.pm }]}>{entry.chapters || 'All chapters'}</Text>
                 </View>
                 {user?.role === 'teacher' && (
                   <View style={{ flexDirection: 'row', gap: 12, paddingRight: 10, alignItems: 'center' }}>
-                    <TouchableOpacity onPress={() => openEditModal(entry)}>
-                      <Ionicons name="pencil" size={20} color={colors.fdd} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleDeleteEntry(entry._id)}>
-                      <Ionicons name="trash" size={20} color={colors.rt} />
-                    </TouchableOpacity>
+                    <RowIcon name="pencil" size={20} color={colors.fdd} label="Edit" onPress={() => openEditModal(entry)} />
+                    <RowIcon name="trash" size={20} color={colors.rt} label="Delete" onPress={() => handleDeleteEntry(entry._id)} />
                   </View>
                 )}
               </GlassCard>
@@ -194,7 +190,7 @@ export default function TimetableScreen() {
         {/* Past */}
         {past.length > 0 && (
           <View style={{ marginTop: 16 }}>
-            <Text style={[styles.sectionHeader, { color: colors.fg }]}>✅ Past Exams</Text>
+            <Text style={[styles.sectionHeader, { color: colors.fg }]}>Past Exams</Text>
             {past.map((entry: any, index: number) => (
               <GlassCard key={index} style={[styles.examCard, { padding: 0, opacity: 0.55 }]}>
                 <View style={[styles.dateBox, { backgroundColor: isDark ? colors.bg2 : '#EDE8F5' }]}>
@@ -207,12 +203,8 @@ export default function TimetableScreen() {
                 </View>
                 {user?.role === 'teacher' && (
                   <View style={{ flexDirection: 'row', gap: 12, paddingRight: 10, alignItems: 'center' }}>
-                    <TouchableOpacity onPress={() => openEditModal(entry)}>
-                      <Ionicons name="pencil" size={20} color={colors.fdd} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleDeleteEntry(entry._id)}>
-                      <Ionicons name="trash" size={20} color={colors.rt} />
-                    </TouchableOpacity>
+                    <RowIcon name="pencil" size={20} color={colors.fdd} label="Edit" onPress={() => openEditModal(entry)} />
+                    <RowIcon name="trash" size={20} color={colors.rt} label="Delete" onPress={() => handleDeleteEntry(entry._id)} />
                   </View>
                 )}
               </GlassCard>
@@ -222,7 +214,7 @@ export default function TimetableScreen() {
 
         {entries.length === 0 && (
           <View style={styles.emptyContainer}>
-            <Text style={{ fontSize: 48 }}>📅</Text>
+            <Ionicons name="calendar-outline" size={48} color={colors.pt} />
             <Text style={[styles.emptyText, { color: colors.fdd }]}>No exams scheduled yet.</Text>
           </View>
         )}
@@ -235,9 +227,7 @@ export default function TimetableScreen() {
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>{isEditing ? 'Edit Exam' : 'Schedule Exam'}</Text>
-                <TouchableOpacity onPress={() => setShowModal(false)}>
-                  <Ionicons name="close" size={24} color={colors.fdd} />
-                </TouchableOpacity>
+                <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
               </View>
 
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>EXAM DATE (YYYY-MM-DD)</Text>
@@ -291,9 +281,9 @@ const styles = StyleSheet.create({
   emptyText: { fontFamily: 'Inter_400Regular', fontSize: 16, marginTop: 12 },
 
   // Teacher specific
-  teacherBanner: { margin: 16, borderRadius: 20, padding: 24, marginBottom: 16, flexDirection: 'row', alignItems: 'center' },
-  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, color: '#fff' },
-  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 8, letterSpacing: 1 },
+  teacherBanner: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, flexDirection: 'row', alignItems: 'center' },
+  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, },
+  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 10, marginTop: 4, letterSpacing: 1.2, textTransform: 'uppercase' },
   addBtn: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   batchPill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, marginHorizontal: 4 },
   batchPillActive: { },

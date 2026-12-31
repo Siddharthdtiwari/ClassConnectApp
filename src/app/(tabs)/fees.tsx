@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert, Modal, Linking, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert, Linking, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { WebView } from 'react-native-webview';
 import { useAuth } from '../../context/AuthContext';
@@ -11,6 +11,15 @@ import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
+import { ScreenHeader, Hero, Pill, IconButton, ActionRow, RowIcon } from '../../components/ui';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton } from '../../components/ui';
+import { openDoc } from '../../utils/docs';
+import { WEB_URL } from '../../api/client';
+import { notify } from '../../utils/notify';
+import { Modal } from '../../components/KModal';
+import { useListView } from '../../components/ListTools';
+import { webLoginUrl, BRAND } from '../../brand';
 
 export default function FeesScreen() {
   const router = useRouter();
@@ -47,15 +56,13 @@ export default function FeesScreen() {
   const fetchFees = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/fees' : '/teacher/fees';
-      const response = await client.get(endpoint);
-      setData(response.data);
+      await swrGet(endpoint, (d: any) => { setData(d); setLoading(false); });
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch fees', err);
@@ -75,7 +82,7 @@ export default function FeesScreen() {
 
   const recordPayment = async () => {
     if (!feeMonth || !feeAmount || !feeYear) {
-      Alert.alert('Error', 'Please fill in all fields.');
+      notify('Error', 'Please fill in all fields.');
       return;
     }
 
@@ -90,12 +97,12 @@ export default function FeesScreen() {
         method: feeMethod,
         datePaid: new Date().toISOString(),
       });
-      Alert.alert('Success', `Fee recorded for ${selectedStudent.studentName}!`);
+      notify('Success', `Fee recorded for ${selectedStudent.studentName}!`);
       setShowModal(false);
       setRefreshing(true);
       fetchFees();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Failed to record fee.');
+      notify('Error', err.response?.data?.error || 'Failed to record fee.');
     } finally { setSaving(false); }
   };
 
@@ -105,7 +112,7 @@ export default function FeesScreen() {
       const res = await client.get(`/teacher/defaulters/fees?month=${defaultersMonth}&year=${new Date().getFullYear()}`);
       setDefaulters(res.data.defaulters || []);
     } catch (err) {
-      Alert.alert('Error', 'Failed to fetch defaulters');
+      notify('Error', 'Failed to fetch defaulters');
     } finally {
       setLoadingDefaulters(false);
     }
@@ -116,12 +123,12 @@ export default function FeesScreen() {
   }, [defaultersMonth, showDefaulters]);
 
   const downloadPDF = (endpoint: string, filename: string) => {
-    Alert.alert(
+    notify(
       'Web Feature Only',
       'Heavy PDF downloads are optimized for the web dashboard. Redirecting to web...',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Web', onPress: () => openSafeUrl('https://tuitionhub.vercel.app/login') }
+        { text: 'Open Web', onPress: () => openSafeUrl(webLoginUrl) }
       ]
     );
   };
@@ -129,7 +136,7 @@ export default function FeesScreen() {
   // ─── Student online payment (Razorpay checkout inside a WebView) ───
   const startOnlinePayment = async (amountRupees: number) => {
     if (Platform.OS === 'web') {
-      Alert.alert('Use the web portal', 'Online payment on the web runs at tuitionhub.vercel.app — log in there to pay.');
+      notify('Use the web portal', `Online payment on the web runs at ${BRAND.webUrl.replace(/^https?:\/\//, '')}. Log in there to pay.`);
       return;
     }
     setPaying(true);
@@ -139,7 +146,7 @@ export default function FeesScreen() {
       if (!order?.id || !order?.key_id) throw new Error('Order creation failed');
       setCheckout({ orderId: order.id, keyId: order.key_id, amountPaise: order.amount, amountRupees });
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error || 'Could not start the payment. Try again.');
+      notify('Error', err.response?.data?.error || 'Could not start the payment. Try again.');
     } finally {
       setPaying(false);
     }
@@ -159,15 +166,15 @@ export default function FeesScreen() {
           razorpay_signature: msg.data.razorpay_signature,
           amount: amountRupees,
         });
-        Alert.alert('Payment successful 🎉', 'Your fee payment has been verified and recorded.');
+        notify('Payment successful', 'Your fee payment has been verified and recorded.');
         setRefreshing(true);
         fetchFees();
       } catch (err: any) {
-        Alert.alert('Verification failed', err.response?.data?.error || 'Payment was made but could not be verified. Contact your teacher.');
+        notify('Verification failed', err.response?.data?.error || 'Payment was made but could not be verified. Contact your teacher.');
       }
     } else if (msg.type === 'failed') {
       setCheckout(null);
-      Alert.alert('Payment failed', msg.error?.description || 'The payment did not go through.');
+      notify('Payment failed', msg.error?.description || 'The payment did not go through.');
     } else if (msg.type === 'dismiss') {
       setCheckout(null);
     }
@@ -183,7 +190,7 @@ export default function FeesScreen() {
     order_id: ${JSON.stringify(checkout.orderId)},
     amount: ${JSON.stringify(checkout.amountPaise)},
     currency: 'INR',
-    name: 'Tuition Hub',
+    name: BRAND.appName,
     description: 'Tuition fee payment',
     prefill: { name: ${JSON.stringify(user?.name || '')} },
     theme: { color: '#5d3a9b' },
@@ -194,7 +201,9 @@ export default function FeesScreen() {
   rzp.open();
 </script></body></html>` : '';
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  const feeList = useListView(data?.report || [], { text: (s: any) => `${s.studentName} ${s.studentId} ${s.standard || ''}`, name: (s: any) => s.studentName || '' }, ['name'], 'Search students');
+
+  if (loading) return <ScreenSkeleton />;
 
   // ─── STUDENT VIEW ───
   if (user?.role === 'student') {
@@ -204,25 +213,26 @@ export default function FeesScreen() {
     return (
       <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchFees(); }} />}>
+        <ScreenHeader eyebrow="Academic year" title="Fees" />
         {totalDue > 0 ? (
-          <GlassCard style={[styles.dueCard, { backgroundColor: colors.rt }]}>
-            <Text style={styles.dueLabel}>TOTAL DUE</Text>
-            <Text style={styles.dueAmount}>₹{totalDue.toLocaleString()}</Text>
-            <TouchableOpacity style={styles.payOnlineBtn} onPress={() => startOnlinePayment(totalDue)} disabled={paying} activeOpacity={0.85}>
-              {paying ? <ActivityIndicator size="small" color={colors.rt} /> : (
-                <>
-                  <Ionicons name="flash" size={16} color="#dc2626" />
-                  <Text style={styles.payOnlineBtnText}>PAY ONLINE NOW</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </GlassCard>
+          <Hero
+            label="Total due"
+            value={`₹${totalDue.toLocaleString('en-IN')}`}
+            detail="Pay online, or at the centre"
+            action={{ label: paying ? 'Opening payment...' : 'Pay online now', onPress: () => { if (!paying) startOnlinePayment(totalDue); } }}
+            style={{ marginBottom: 14 }}
+          />
         ) : (
-          <GlassCard style={styles.clearCard}>
-            <Text style={{ fontSize: 32 }}>✅</Text>
-            <Text style={[styles.clearText, { color: colors.gt }]}>All fees are clear!</Text>
-          </GlassCard>
+          <Hero label="Fees" value="All clear" detail="No fees are due right now." style={{ marginBottom: 14 }} />
         )}
+
+        {data?.links?.feeSummary ? (
+          <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}${data.links.feeSummary}`, 'Fee summary')} accessibilityLabel="Open fee summary PDF" style={{ marginHorizontal: 16, marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: colors.b, backgroundColor: colors.card }}>
+            <Ionicons name="document-text-outline" size={20} color={colors.pt} />
+            <Text style={{ flex: 1, fontFamily: 'Inter_600SemiBold', fontSize: 14, color: colors.fg }}>Fee summary (PDF)</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.fdd} />
+          </TouchableOpacity>
+        ) : null}
 
         <GlassCard style={[styles.glassCard, { margin: 16, marginTop: 0 }]}>
           <Text style={[styles.sectionTitle, { color: colors.fg }]}>Fee Payments</Text>
@@ -231,17 +241,17 @@ export default function FeesScreen() {
             <View key={index} style={styles.feeRow}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.feeMonth, { color: colors.fg }]}>{fee.month} {fee.year}</Text>
-                {fee.datePaid && <Text style={[styles.feeMeta, { color: colors.fdd }]}>Paid: {new Date(fee.datePaid).toLocaleDateString()}</Text>}
+                {fee.datePaid && <Text style={[styles.feeMeta, { color: colors.fdd }]}>Paid: {new Date(fee.datePaid).toLocaleDateString('en-IN')}</Text>}
+                {fee.status === 'Paid' && fee._id ? (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}/public/receipt/${fee._id}`, `Receipt ${fee.month} ${fee.year}`)} accessibilityLabel={`View receipt for ${fee.month} ${fee.year}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6, minHeight: 28 }}>
+                    <Ionicons name="receipt-outline" size={14} color={colors.pt} />
+                    <Text style={{ fontFamily: 'SpaceMono_700Bold', fontSize: 10, letterSpacing: 0.8, color: colors.pt, textTransform: 'uppercase' }}>View receipt</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
               <View style={{ alignItems: 'flex-end' }}>
-                <Text style={[styles.feeAmount, { color: colors.pm }]}>₹{fee.amount?.toLocaleString()}</Text>
-                <View style={[styles.statusPill, {
-                  backgroundColor: fee.status === 'Paid' ? 'rgba(5, 150, 105, 0.15)' : fee.status === 'Due' ? 'rgba(220, 38, 38, 0.15)' : (isDark ? 'rgba(255,255,255,0.05)' : '#EDE8F5')
-                }]}>
-                  <Text style={[styles.statusPillText, {
-                    color: fee.status === 'Paid' ? colors.gt : fee.status === 'Due' ? colors.rt : colors.fdd
-                  }]}>{fee.status}</Text>
-                </View>
+                <Text style={[styles.feeAmount, { color: colors.pm }]}>₹{fee.amount?.toLocaleString('en-IN')}</Text>
+                <Pill text={String(fee.status)} tone={fee.status === 'Paid' ? 'ok' : fee.status === 'Due' ? 'due' : 'neutral'} />
               </View>
             </View>
           ))}
@@ -251,13 +261,13 @@ export default function FeesScreen() {
       {/* Razorpay Checkout */}
       <Modal visible={!!checkout} animationType="slide" onRequestClose={() => setCheckout(null)}>
         <View style={{ flex: 1, backgroundColor: isDark ? '#0b0b12' : '#f4f1fa' }}>
-          <TouchableOpacity style={styles.checkoutClose} onPress={() => setCheckout(null)}>
+          <TouchableOpacity accessibilityRole="button" style={styles.checkoutClose} onPress={() => setCheckout(null)}>
             <Ionicons name="close" size={26} color={isDark ? '#fff' : '#111'} />
           </TouchableOpacity>
           {checkout && (
             <WebView
               originWhitelist={['*']}
-              source={{ html: checkoutHtml, baseUrl: 'https://tuitionhub.vercel.app' }}
+              source={{ html: checkoutHtml, baseUrl: BRAND.webUrl }}
               onMessage={onCheckoutMessage}
               javaScriptEnabled
               domStorageEnabled
@@ -276,34 +286,19 @@ export default function FeesScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <View style={[styles.teacherBar, { backgroundColor: colors.pm }]}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.teacherBarTitle}>Fees Mode</Text>
-          <Text style={styles.teacherBarSub}>Batch: {selectedBatchName || 'Loading...'}</Text>
-        </View>
-        <TouchableOpacity style={styles.modeBtn} onPress={() => router.push('/bulk_fees')}>
-          <Ionicons name="grid" size={18} color="#fff" />
-          <Text style={styles.modeBtnText}>BULK ENTRY</Text>
-        </TouchableOpacity>
-      </View>
-
       <ScrollView contentContainerStyle={{ paddingBottom: 120 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchFees(); }} />}>
-        <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.teacherBanner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.teacherBannerTitle}>Fee Collection</Text>
-            <Text style={styles.teacherBannerSub}>{report.length} students • Tap + to record</Text>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity onPress={() => setShowDefaulters(true)} style={styles.iconBtn}>
-              <Ionicons name="warning-outline" size={22} color="#dc2626" />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => downloadPDF('/teacher/fees/sheet/pdf', 'FeeSheet.pdf')} style={[styles.iconBtn, { backgroundColor: colors.bgc }]} disabled={downloading}>
-              {downloading ? <ActivityIndicator size="small" color={colors.pm} /> : <Ionicons name="document-text-outline" size={22} color={colors.pm} />}
-            </TouchableOpacity>
-          </View>
-        </LinearGradient>
-
-        {report.map((student: any, index: number) => (
+        <ScreenHeader
+          eyebrow={`${report.length} students`}
+          title="Fee Collection"
+          right={<View style={{ flexDirection: 'row', gap: 8 }}>
+            <IconButton name="warning-outline" label="Fee defaulters" onPress={() => setShowDefaulters(true)} />
+            <IconButton name="document-text-outline" label="Download fee sheet" busy={downloading} onPress={() => downloadPDF('/teacher/fees/sheet/pdf', 'FeeSheet.pdf')} />
+          </View>}
+        />
+        <ActionRow items={[{ icon: 'grid-outline', label: 'Bulk entry', onPress: () => router.push('/bulk_fees' as any) }]} />
+        {feeList.tools}
+        {feeList.none}
+        {feeList.rows.map((student: any, index: number) => (
           <GlassCard key={index} style={styles.teacherRow}>
             <View style={{ flex: 1 }}>
               <Text style={[styles.teacherName, { color: colors.fg }]}>{student.studentName}</Text>
@@ -312,11 +307,11 @@ export default function FeesScreen() {
             <View style={{ alignItems: 'flex-end' }}>
               <Text style={[styles.paidText, { color: colors.gt }]}>Paid: ₹{student.totalPaid}</Text>
               <Text style={[styles.balanceText, { color: student.balance > 0 ? colors.rt : colors.gt }]}>
-                {student.balance > 0 ? `Due: ₹${student.balance}` : 'Clear ✓'}
+                {student.balance > 0 ? `Due: ₹${student.balance}` : 'Clear'}
               </Text>
             </View>
             {student.balance > 0 && (
-              <TouchableOpacity style={styles.addPayBtn} onPress={() => openPaymentModal(student)}>
+              <TouchableOpacity accessibilityRole="button" style={styles.addPayBtn} onPress={() => openPaymentModal(student)}>
                 <Ionicons name="add-circle" size={28} color={colors.pm} />
               </TouchableOpacity>
             )}
@@ -330,9 +325,7 @@ export default function FeesScreen() {
           <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: colors.fg }]}>Record Payment</Text>
-              <TouchableOpacity onPress={() => setShowModal(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
             </View>
 
             <Text style={[styles.modalStudentName, { color: colors.pm }]}>{selectedStudent?.studentName}</Text>
@@ -341,7 +334,7 @@ export default function FeesScreen() {
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>MONTH</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
               {months.map(m => (
-                <TouchableOpacity key={m} onPress={() => setFeeMonth(m)}
+                <TouchableOpacity accessibilityRole="button" key={m} onPress={() => setFeeMonth(m)}
                   style={[styles.monthPill, { backgroundColor: colors.bgc, borderColor: colors.b }, feeMonth === m && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                   <Text style={[styles.monthPillText, { color: colors.fdd }, feeMonth === m && { color: '#fff' }]}>{m.slice(0, 3)}</Text>
                 </TouchableOpacity>
@@ -357,7 +350,7 @@ export default function FeesScreen() {
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>PAYMENT METHOD</Text>
             <View style={styles.methodRow}>
               {['Cash', 'UPI', 'Razorpay'].map(m => (
-                <TouchableOpacity key={m} onPress={() => setFeeMethod(m)}
+                <TouchableOpacity accessibilityRole="button" key={m} onPress={() => setFeeMethod(m)}
                   style={[styles.methodPill, { backgroundColor: colors.bgc, borderColor: colors.b }, feeMethod === m && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                   <Text style={[styles.methodPillText, { color: colors.fdd }, feeMethod === m && { color: '#fff' }]}>{m}</Text>
                 </TouchableOpacity>
@@ -383,14 +376,12 @@ export default function FeesScreen() {
                 <Ionicons name="warning" size={22} color={colors.rt} style={{ marginRight: 8 }} />
                 <Text style={[styles.modalTitle, { color: colors.fg }]}>Fee Defaulters</Text>
               </View>
-              <TouchableOpacity onPress={() => setShowDefaulters(false)}>
-                <Ionicons name="close" size={24} color={colors.fdd} />
-              </TouchableOpacity>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowDefaulters(false)} />
             </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16, flexGrow: 0, minHeight: 45 }}>
               {months.map(m => (
-                <TouchableOpacity key={m} onPress={() => setDefaultersMonth(m)}
+                <TouchableOpacity accessibilityRole="button" key={m} onPress={() => setDefaultersMonth(m)}
                   style={[styles.monthPill, { backgroundColor: colors.bgc, borderColor: colors.b }, defaultersMonth === m && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
                   <Text style={[styles.monthPillText, { color: colors.fdd }, defaultersMonth === m && { color: '#fff' }]}>{m.slice(0, 3)}</Text>
                 </TouchableOpacity>
@@ -419,7 +410,7 @@ export default function FeesScreen() {
               )}
             </View>
 
-            <TouchableOpacity onPress={() => downloadPDF('/teacher/fees/defaulters/pdf', 'FeeDefaulters.pdf')} disabled={downloading} activeOpacity={0.85}>
+            <TouchableOpacity accessibilityRole="button" onPress={() => downloadPDF('/teacher/fees/defaulters/pdf', 'FeeDefaulters.pdf')} disabled={downloading} activeOpacity={0.85}>
               <LinearGradient colors={[colors.rt, '#b91c1c']} style={[styles.modalSaveBtn, { marginTop: 16 }]}>
                 {downloading ? <ActivityIndicator color="#fff" /> : (
                   <Text style={styles.modalSaveBtnText}>DOWNLOAD DEFAULTERS PDF</Text>
@@ -457,13 +448,13 @@ const styles = StyleSheet.create({
 
   // Teacher UI
   teacherBar: { flexDirection: 'row', padding: 16, paddingTop: 60, alignItems: 'center' },
-  teacherBarTitle: { fontFamily: 'Unbounded_700Bold', fontSize: 16, color: '#fff' },
+  teacherBarTitle: { fontFamily: 'Unbounded_700Bold', fontSize: 13, color: '#fff' },
   teacherBarSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 2 },
   modeBtn: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, alignItems: 'center', gap: 6 },
   modeBtnText: { fontFamily: 'SpaceMono_700Bold', fontSize: 10, color: '#fff', letterSpacing: 1 },
-  teacherBanner: { margin: 16, borderRadius: 20, padding: 24, marginBottom: 16, flexDirection: 'row', alignItems: 'center' },
-  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, color: '#fff' },
-  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, color: 'rgba(255,255,255,0.70)', marginTop: 8, letterSpacing: 1 },
+  teacherBanner: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, flexDirection: 'row', alignItems: 'center' },
+  teacherBannerTitle: { fontFamily: 'Unbounded_900Black', fontSize: 22, },
+  teacherBannerSub: { fontFamily: 'SpaceMono_400Regular', fontSize: 10, marginTop: 4, letterSpacing: 1.2, textTransform: 'uppercase' },
   iconBtn: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   teacherRow: { flexDirection: 'row', marginHorizontal: 16, marginBottom: 8, padding: 14, borderRadius: 14, alignItems: 'center' },
   teacherName: { fontFamily: 'Inter_600SemiBold', fontSize: 15 },

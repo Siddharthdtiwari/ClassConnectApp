@@ -6,6 +6,9 @@ import client from '../../api/client';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { notify } from '../../utils/notify';
+import { cget } from '../../api/cache';
+import { ScrollHint } from '../../components/ui';
 
 export default function BulkAttendanceScreen() {
   const router = useRouter();
@@ -24,13 +27,13 @@ export default function BulkAttendanceScreen() {
   const fetchBulkAttendance = async () => {
     try {
       setLoading(true);
-      const res = await client.get(`/teacher/bulk_attendance?month=${selectedMonth}&year=${selectedYear}`);
+      const res = await cget(`/teacher/bulk_attendance?month=${selectedMonth}&year=${selectedYear}`);
       setData(res.data);
       setAttendanceMatrix(res.data.attendanceMap || {});
       setHasChanges(false);
     } catch (err) {
       console.error(err);
-      Alert.alert('Error', 'Failed to fetch bulk attendance');
+      notify('Error', 'Failed to fetch bulk attendance');
     } finally {
       setLoading(false);
     }
@@ -80,10 +83,10 @@ export default function BulkAttendanceScreen() {
       });
 
       await client.post('/teacher/bulk_save_attendance', { attendanceData: payload });
-      Alert.alert('Success', 'Bulk attendance saved!');
+      notify('Success', 'Bulk attendance saved!');
       setHasChanges(false);
     } catch (err) {
-      Alert.alert('Error', 'Failed to save bulk attendance');
+      notify('Error', 'Failed to save bulk attendance');
     } finally {
       setSaving(false);
     }
@@ -96,14 +99,14 @@ export default function BulkAttendanceScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
       <View style={[styles.header, { backgroundColor: isDark ? colors.bg2 : '#fff', borderBottomColor: colors.b }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <TouchableOpacity accessibilityRole="button" onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={colors.fg} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.fg }]}>Bulk Attendance</Text>
           <Text style={[styles.subtitle, { color: colors.fdd }]}>Matrix Spreadsheet Entry</Text>
         </View>
-        <TouchableOpacity 
+        <TouchableOpacity accessibilityRole="button" 
           onPress={handleSave} 
           disabled={!hasChanges || saving}
           style={[styles.saveBtn, { backgroundColor: colors.pm }, (!hasChanges || saving) && { opacity: 0.5 }]}
@@ -113,8 +116,9 @@ export default function BulkAttendanceScreen() {
       </View>
 
       {/* Matrix */}
-      <ScrollView horizontal bounces={false} contentContainerStyle={{ padding: 16 }}>
-        <ScrollView bounces={false}>
+      <ScrollView bounces={false} style={{ flex: 1 }}>
+        <ScrollHint />
+        <ScrollView horizontal bounces={false} contentContainerStyle={{ padding: 16 }}>
           <GlassCard style={[styles.table, { padding: 0 }]} intensity={isDark ? 40 : 20}>
             {/* Header Row */}
             <View style={[styles.headerRow, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(124,58,237,0.05)', borderBottomColor: colors.pm }]}>
@@ -149,7 +153,7 @@ export default function BulkAttendanceScreen() {
                   else if (status === 'H') { cellStyle = styles.statusH; textStyle = styles.textH; }
 
                   return (
-                    <TouchableOpacity 
+                    <TouchableOpacity accessibilityRole="button" 
                       key={date} 
                       style={[styles.cell, { width: 40, alignItems: 'center', borderRightColor: colors.b }, cellStyle, !status && { backgroundColor: 'transparent' }]}
                       onPress={() => cycleStatus(date, student.studentId)}
@@ -171,7 +175,7 @@ export default function BulkAttendanceScreen() {
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', paddingTop: 60, paddingHorizontal: 16, paddingBottom: 16, borderBottomWidth: 1 },
-  backBtn: { marginRight: 16 },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   title: { fontFamily: 'Unbounded_700Bold', fontSize: 18 },
   subtitle: { fontFamily: 'SpaceMono_400Regular', fontSize: 11 },
   saveBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },

@@ -1,0 +1,21 @@
+{
+  "id": "tuitionhub",
+  "appName": "Tuition Hub",
+  "tagline": "Tuition Hub Education Centre, Marol",
+  "slug": "tuition-hub",
+  "scheme": "tuitionhub",
+  "androidPackage": "com.tuitionhub.app",
+  "iosBundleId": "com.tuitionhub.app",
+  "version": "1.0.0",
+  "apiUrl": "https://tuitionhub.vercel.app/api/v1",
+  "webUrl": "https://tuitionhub.vercel.app",
+  "solutionsApiUrl": "https://classconnect.madebygrads.me/api",
+  "support": { "phone": "+91 9967466955", "email": "tuitionhubeducationcentre@gmail.com" },
+  "colors": {
+    "light": { "p": "#7c3aed", "pt": "#5d3a9b", "pm": "#5d3a9b" },
+    "dark": { "p": "#7c3aed", "pt": "#7c3aed", "pm": "#5d3a9b" }
+  },
+  "splash": { "light": "#F5F1FC", "dark": "#05050a" },
+  "adaptiveIconBackground": "#F5F1FC",
+  "easProjectId": "56ee75b3-d846-4347-bd43-7c5cb21a39f6"
+}

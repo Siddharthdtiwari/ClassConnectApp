@@ -6,6 +6,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { ScreenHeader, IconButton, HeaderButton } from '../../components/ui';
+import { swrGet } from '../../api/cache';
+import { ScreenSkeleton } from '../../components/ui';
+import { notify } from '../../utils/notify';
+import { useListView } from '../../components/ListTools';
 
 export default function SyllabusScreen() {
   const { user } = useAuth();
@@ -23,11 +28,10 @@ export default function SyllabusScreen() {
       setData(response.data.records || response.data.syllabus || []);
 
       if (user?.role === 'teacher') {
-        const batchRes = await client.get('/teacher/batches');
-        setBatches(batchRes.data.batches || []);
-        if (batchRes.data.batches?.length > 0 && !selectedBatch) {
-          setSelectedBatch(batchRes.data.batches[0]._id);
-        }
+        await swrGet('/teacher/batches', (b: any) => {
+        setBatches(b.batches || []);
+        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
+      }, 30000);
       }
     } catch (err) {
       console.error('Failed to fetch syllabus', err);
@@ -53,15 +57,17 @@ export default function SyllabusScreen() {
       });
       fetchSyllabus();
     } catch (err) {
-      Alert.alert('Error', 'Failed to update syllabus status');
+      notify('Error', 'Failed to update syllabus status');
     }
   };
 
-  if (loading) return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+  const batchRecords = user?.role === 'teacher' && selectedBatch
+    ? (data || []).filter((s: any) => typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch)
+    : (data || []);
+  const list = useListView(batchRecords, { text: (r: any) => r.subject || '', name: (r: any) => r.subject || '' }, ['name'], 'Search subjects');
+  const filteredRecords = list.rows;
 
-  const filteredRecords = user?.role === 'teacher' && selectedBatch
-    ? data.filter((s: any) => typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch)
-    : data;
+  if (loading) return <ScreenSkeleton />;
 
   const getStatusColor = (status: string) => {
     if (status === 'Completed') return '#10b981'; // Green
@@ -74,18 +80,10 @@ export default function SyllabusScreen() {
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchSyllabus(); }} />}>
         
         {user?.role === 'teacher' ? (
-          <LinearGradient colors={[colors.p, colors.pm]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.banner}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.bannerTitle}>Syllabus Tracker</Text>
-              <Text style={styles.bannerSub}>Tap chapters to update status</Text>
-            </View>
-            <View style={[styles.iconBox, { backgroundColor: colors.bgc }]}>
-              <Ionicons name="book" size={24} color={colors.pm} />
-            </View>
-          </LinearGradient>
+          <ScreenHeader eyebrow="Tap chapters to update status" title="Syllabus" />
         ) : (
           <GlassCard style={[styles.glassCard, { margin: 16, marginTop: 16 }]}>
-            <Text style={[styles.sectionTitle, { color: colors.fg }]}>📚 Syllabus Tracker</Text>
+            <Text style={[styles.sectionTitle, { color: colors.fg }]}>Syllabus Tracker</Text>
             <Text style={[styles.metaText, { color: colors.fdd }]}>Track your progress</Text>
           </GlassCard>
         )}
@@ -94,7 +92,7 @@ export default function SyllabusScreen() {
         {user?.role === 'teacher' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
             {batches.map((batch) => (
-              <TouchableOpacity
+              <TouchableOpacity accessibilityRole="button"
                 key={batch._id}
                 onPress={() => setSelectedBatch(batch._id)}
                 style={[styles.batchPill, { backgroundColor: isDark ? colors.bg2 : 'rgba(255,255,255,0.8)', borderColor: colors.b }, selectedBatch === batch._id && [styles.batchPillActive, { backgroundColor: colors.pm, borderColor: colors.pm }]]}
@@ -107,9 +105,11 @@ export default function SyllabusScreen() {
           </ScrollView>
         )}
 
-        {filteredRecords.length === 0 ? (
+        {list.tools}
+        {list.none}
+        {filteredRecords.length === 0 && batchRecords.length > 0 ? null : filteredRecords.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Text style={{ fontSize: 48 }}>📖</Text>
+            <Ionicons name="book-outline" size={48} color={colors.pt} />
             <Text style={[styles.emptyText, { color: colors.fdd }]}>No syllabus data found.</Text>
           </View>
         ) : (
@@ -124,7 +124,7 @@ export default function SyllabusScreen() {
               if (status === 'Completed') completed++;
               
               chapterViews.push(
-                <TouchableOpacity 
+                <TouchableOpacity accessibilityRole="button" 
                   key={i} 
                   style={[styles.chapterRow, { borderBottomColor: colors.b }]}
                   disabled={user?.role !== 'teacher'}
