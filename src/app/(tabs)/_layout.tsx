@@ -4,6 +4,8 @@ import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
+import { useStaffRole } from '../../hooks/useStaffRole';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -23,19 +25,27 @@ const TABS: { name: string; title: string; icon: IconName; active: IconName }[] 
   { name: 'attendance', title: 'Attendance', icon: 'calendar-outline', active: 'calendar' },
   { name: 'tests', title: 'Scores', icon: 'stats-chart-outline', active: 'stats-chart' },
   { name: 'fees', title: 'Fees', icon: 'wallet-outline', active: 'wallet' },
+  { name: 'students', title: 'Students', icon: 'people-outline', active: 'people' },
   { name: 'more', title: 'More', icon: 'ellipsis-horizontal-circle-outline', active: 'ellipsis-horizontal-circle' },
 ];
 
 // Everything else is reached from More (or from a dashboard shortcut).
-const HIDDEN = ['students', 'leaderboard', 'timetable', 'content', 'solutions', 'profile', 'batches', 'teachers', 'syllabus', 'reports', 'bulk_attendance', 'bulk_fees', 'money', 'attendance_detail', 'take_test', 'bulk_tests', 'bulk_students'];
+const HIDDEN = ['leaderboard', 'timetable', 'content', 'solutions', 'profile', 'batches', 'teachers', 'syllabus', 'reports', 'bulk_attendance', 'bulk_fees', 'money', 'attendance_detail', 'take_test', 'bulk_tests', 'bulk_students', 'notices'];
 
 export default function TabsLayout() {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const bottom = Math.max(insets.bottom, 8);
+  const { user } = useAuth();
+  const staff = useStaffRole();
+  // Fees belong to students and to owner/admin. A plain teacher gets Students in that spot instead.
+  const plainTeacher = user?.role === 'teacher' && staff.known && !staff.isManager;
+  const shown = TABS.filter((t) => (t.name === 'students' ? plainTeacher : t.name === 'fees' ? !plainTeacher : true));
+  const hidden = [...HIDDEN, ...TABS.filter((t) => !shown.includes(t)).map((t) => t.name)];
 
   return (
     <Tabs
+      backBehavior="history"
       screenOptions={{
         headerShown: false,
         // Must stay opaque: each screen's own background is what masks the inactive tabs underneath it.
@@ -57,7 +67,7 @@ export default function TabsLayout() {
         tabBarHideOnKeyboard: true,
       }}
     >
-      {TABS.map((t) => (
+      {shown.map((t) => (
         <Tabs.Screen
           key={t.name}
           name={t.name}
@@ -68,7 +78,7 @@ export default function TabsLayout() {
           }}
         />
       ))}
-      {HIDDEN.map((n) => <Tabs.Screen key={n} name={n} options={{ href: null }} />)}
+      {hidden.map((n) => <Tabs.Screen key={n} name={n} options={{ href: null }} />)}
     </Tabs>
   );
 }

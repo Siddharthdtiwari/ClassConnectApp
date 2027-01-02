@@ -11,10 +11,12 @@ export default function AttendanceDetail() {
   const { colors } = useTheme();
   const [data, setData] = useState<any>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const load = () => swrGet('/staff/attendance/detailed', (d) => { setData(d); setRefreshing(false); });
+  const [failed, setFailed] = useState('');
+  const load = () => swrGet('/staff/attendance/detailed', (d) => { setData(d); setFailed(''); setRefreshing(false); }).catch((e: any) => { setFailed(e?.response?.data?.error || e?.message || 'Could not load.'); setRefreshing(false); });
   useEffect(() => { load(); }, []);
   const rows = (data?.report || []).map((r: any) => ({ ...r, pct: r.totalRecordedDays ? Math.round((r.presentCount / r.totalRecordedDays) * 100) : 0 }));
   const list = useListView(rows, { text: (r: any) => `${r.studentName} ${r.studentId}`, name: (r: any) => r.studentName || '', score: (r: any) => r.pct }, ['name', 'score'], 'Search students');
+  if (!data && failed) return <EmptyState icon="cloud-offline-outline" title="Could not load" hint={failed} />;
   if (!data) return <ScreenSkeleton />;
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: 120 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} />}>

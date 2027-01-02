@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { sortStudentsByBatchAndId } from '../../utils/sortStudents';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, Alert, Linking } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
@@ -14,8 +16,11 @@ import { ScreenHeader, IconButton, ActionRow, RowIcon } from '../../components/u
 import { swrGet } from '../../api/cache';
 import { ScreenSkeleton } from '../../components/ui';
 import { notify } from '../../utils/notify';
+import { isOnline } from '../../api/network';
+import { downloadPdf } from '../../utils/pdfDownload';
+// The centre's year runs May to April: January to April belong to the calendar year after the one that started it.
+const calendarYearFor = (month: number) => { const n = new Date(); const start = n.getMonth() >= 4 ? n.getFullYear() : n.getFullYear() - 1; return month >= 5 ? start : start + 1; };
 import { Modal } from '../../components/KModal';
-import { webLoginUrl } from '../../brand';
 
 // toISOString() converts to UTC first, so "today" near midnight can land on
 // the wrong calendar day for IST (UTC+5:30) users. Use local date parts instead,
@@ -34,8 +39,10 @@ export default function AttendanceScreen() {
 
   // Teacher State
   const [batches, setBatches] = useState<any[]>([]);
-  const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
+  const [selectedBatch, setSelectedBatch] = useState<string | null>('ALL');
   const [students, setStudents] = useState<any[]>([]);
+  const [sessionFilter, setSessionFilter] = useState<'All' | 'Morning' | 'Evening'>('All');
+  const [inactive, setInactive] = useState<any[]>([]); // deactivated students: hidden here, saved as absent (same as the website)
   const [attendanceMarks, setAttendanceMarks] = useState<Record<string, 'P' | 'A' | 'H' | null>>({});
   const [saving, setSaving] = useState(false);
   const [existingAttendance, setExistingAttendance] = useState<Record<string, any>>({});
@@ -46,24 +53,50 @@ export default function AttendanceScreen() {
   const [defaultersMonth, setDefaultersMonth] = useState((new Date().getMonth() + 1).toString());
   const [loadingDefaulters, setLoadingDefaulters] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [emailing, setEmailing] = useState(false);
+  // Email each student's attendance for the month shown (same as the website's "send attendance emails")
+  const sendAttendanceEmails = () => {
+    const monthName = ['January','February','March','April','May','June','July','August','September','October','November','December'][selectedMonth];
+    notify(
+      `Email ${monthName} ${selectedYear} attendance?`,
+      'Every student who has a saved email address and attendance marked this month gets an email with their present and absent days. Emails cannot be taken back. Send now?',
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Send emails', onPress: async () => {
+        setEmailing(true);
+        try {
+          // A big class is emailed in rounds: keep asking until the server says it is finished (nobody is emailed twice).
+          let start = 0; let res: any;
+          for (;;) {
+            res = await client.post('/staff/attendance/send-emails', { month: monthName, year: String(selectedYear), start }, { timeout: 90000 });
+            if (res.data?.next === null || res.data?.next === undefined) break;
+            start = res.data.next;
+          }
+          notify('Emails sent', res.data?.message || 'Attendance emails are on their way.');
+        } catch (e: any) { notify('Could not send', e?.response?.data?.message || e?.message || 'Something went wrong. Check the internet and try again.'); }
+        finally { setEmailing(false); }
+      } }]
+    );
+  };
 
+  // False while only the copy saved on the phone is on screen (until the server answers).
+  const [freshData, setFreshData] = useState(false);
   // Detailed month-grid state (teacher)
   const [showGrid, setShowGrid] = useState(false);
   const [gridMonth, setGridMonth] = useState(new Date().getMonth()); // 0-11
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
 
   const fetchAttendance = async () => {
     try {
       const endpoint = user?.role === 'student' ? '/student/attendance' : '/teacher/attendance';
-      await swrGet(endpoint, (d: any) => {
+      await swrGet(endpoint, (d: any, fromCache: boolean) => {
+        setFreshData(!fromCache);
         setData(d); setLoading(false);
-        if (user?.role === 'teacher') { setStudents(d.students || []); setExistingAttendance(d.attendance || {}); }
+        if (user?.role === 'teacher') { setStudents((d.students || []).filter((s: any) => s.isActive !== false)); setInactive((d.students || []).filter((s: any) => s.isActive === false)); setExistingAttendance(d.attendance || {}); }
       });
 
       if (user?.role === 'teacher') {
         await swrGet('/teacher/batches', (b: any) => {
         setBatches(b.batches || []);
-        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
       }, 30000);
       }
     } catch (err) {
@@ -73,52 +106,77 @@ export default function AttendanceScreen() {
 
   useEffect(() => { fetchAttendance(); }, []);
 
+  // The day being marked. Starts on today; the arrows above the list step to earlier / later days (same as the website).
+  const [markDate, setMarkDate] = useState(localDateKey(new Date()));
+  const todayKeyNow = localDateKey(new Date());
+  const shiftMarkDate = (delta: number) => {
+    const [y, m, d] = markDate.split('-').map(Number);
+    setMarkDate(localDateKey(new Date(y, m - 1, d + delta)));
+  };
+  const markDateLabel = (() => {
+    const [y, m, d] = markDate.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  })();
+
   useEffect(() => {
     if (user?.role === 'teacher' && selectedBatch) {
-      const today = localDateKey(new Date());
+      const today = markDate;
       const todayAttendance = existingAttendance[today] || {};
       const marks: Record<string, 'P' | 'A' | 'H' | null> = {};
-      const batchStudents = students.filter(s => s.batch?._id === selectedBatch || s.batch === selectedBatch);
-      batchStudents.forEach(s => {
-        marks[s.studentId] = todayAttendance[s.studentId] || null;
+      // Same as the website: everyone starts as Present, so only absentees need a tap.
+      students.filter(inBatch).forEach(s => {
+        marks[s.studentId] = todayAttendance[s.studentId] || 'P';
       });
       setAttendanceMarks(marks);
     }
-  }, [selectedBatch, existingAttendance]);
+  }, [selectedBatch, existingAttendance, markDate]);
+
+  const inBatch = (s: any) => selectedBatch === 'ALL' || (typeof s.batch === 'object' ? s.batch?._id : s.batch) === selectedBatch;
+  const inSelected = (s: any) => inBatch(s) && (sessionFilter === 'All' || (s.session || 'NA') === sessionFilter);
 
   const toggleMark = (studentId: string, status: 'P' | 'A' | 'H') => {
     setAttendanceMarks(prev => ({
       ...prev,
-      [studentId]: prev[studentId] === status ? null : status,
+      [studentId]: status,
     }));
   };
 
   const markAll = (status: 'P' | 'A' | 'H') => {
-    const batchStudents = students.filter(s => s.batch?._id === selectedBatch || s.batch === selectedBatch);
+    const batchStudents = students.filter(inSelected);
     const marks: Record<string, 'P' | 'A' | 'H' | null> = {};
     batchStudents.forEach(s => { marks[s.studentId] = status; });
     setAttendanceMarks(marks);
   };
 
   const saveAttendance = async () => {
-    const records = Object.entries(attendanceMarks)
+    const records: { studentId: string; status: any }[] = Object.entries(attendanceMarks)
       .filter(([_, status]) => status !== null)
       .map(([studentId, status]) => ({ studentId, status }));
+    const todayKey = markDate;
+    const already = existingAttendance[todayKey] || {};
+    const realCount = records.length;
+    inactive.filter(inSelected).forEach((s: any) => { if (!already[s.studentId]) records.push({ studentId: s.studentId, status: 'A' }); });
 
-    if (records.length === 0) {
+    if (realCount === 0) {
       notify('Error', 'Please mark at least one student.');
+      return;
+    }
+    // Online but still looking at the saved copy: wait for the latest marks first, so an older copy never overwrites newer ones.
+    if (!freshData && isOnline()) {
+      notify('One moment', 'Loading the latest attendance. Try Save again in a few seconds.');
+      fetchAttendance();
       return;
     }
 
     setSaving(true);
     try {
-      const today = localDateKey(new Date());
+      const today = markDate;
       await client.post('/teacher/attendance', {
         date: today,
         records,
-        batchId: selectedBatch,
+        batchId: selectedBatch === 'ALL' ? undefined : selectedBatch,
       });
-      notify('Success', `Attendance saved for ${records.length} students!`);
+      notify('Success', `Attendance saved for ${realCount} students!`);
       fetchAttendance();
     } catch (err: any) {
       notify('Error', err.response?.data?.error || 'Failed to save attendance');
@@ -128,7 +186,7 @@ export default function AttendanceScreen() {
   const fetchDefaulters = async () => {
     setLoadingDefaulters(true);
     try {
-      const res = await client.get(`/teacher/defaulters/attendance?month=${defaultersMonth}&year=${new Date().getFullYear()}`);
+      const res = await client.get(`/teacher/defaulters/attendance?month=${defaultersMonth}&year=${calendarYearFor(Number(defaultersMonth))}`);
       setDefaulters(res.data.defaulters || []);
     } catch (err) {
       notify('Error', 'Failed to fetch defaulters');
@@ -141,15 +199,10 @@ export default function AttendanceScreen() {
     if (showDefaulters) fetchDefaulters();
   }, [defaultersMonth, showDefaulters]);
 
-  const downloadPDF = (endpoint: string, filename: string) => {
-    notify(
-      'Web Feature Only',
-      'Heavy PDF downloads are optimized for the web dashboard. Redirecting to web...',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Web', onPress: () => openSafeUrl(webLoginUrl) }
-      ]
-    );
+  const downloadPDF = async (endpoint: string, filename: string) => {
+    if (downloading) return;
+    setDownloading(true);
+    try { await downloadPdf(endpoint, undefined, filename); } finally { setDownloading(false); }
   };
 
   if (loading) return <ScreenSkeleton />;
@@ -188,9 +241,9 @@ export default function AttendanceScreen() {
         </GlassCard>
 
         <View style={styles.statsRow}>
-          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.gt }]}>{presentCount}</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>PRESENT</Text></GlassCard>
-          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.rt }]}>{absentCount}</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>ABSENT</Text></GlassCard>
-          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.pt }]}>{pct}%</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>OVERALL</Text></GlassCard>
+          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.gt }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{presentCount}</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>PRESENT</Text></GlassCard>
+          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.rt }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{absentCount}</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>ABSENT</Text></GlassCard>
+          <GlassCard style={styles.statBox}><Text style={[styles.statNum, { color: colors.pt }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{pct}%</Text><Text style={[styles.statLabel, { color: colors.fdd }]}>THIS MONTH</Text></GlassCard>
         </View>
 
         <GlassCard style={[styles.glassCard, { marginHorizontal: 16, marginBottom: 16 }]}>
@@ -225,27 +278,55 @@ export default function AttendanceScreen() {
     );
   }
 
-  const batchStudents = students.filter(s => {
-    const batchId = typeof s.batch === 'object' ? s.batch?._id : s.batch;
-    return batchId === selectedBatch;
-  });
-  const markedCount = Object.values(attendanceMarks).filter(v => v !== null).length;
+  // Batch by batch (5th, 6th ... 10th), then students by ID: same order as the website.
+  const batchStudents = students.filter(inSelected).sort(sortStudentsByBatchAndId);
+  const shownIds = new Set(batchStudents.map((s: any) => s.studentId));
+  const shownMarks = Object.entries(attendanceMarks).filter(([id]) => shownIds.has(id)).map(([, v]) => v);
+  const presentCount = shownMarks.filter(v => v === 'P').length;
+  const absentCount = shownMarks.filter(v => v === 'A').length;
+  const holidayCount = shownMarks.filter(v => v === 'H').length;
+  const hasSessions = students.some((s: any) => s.session === 'Morning' || s.session === 'Evening');
+  const askWhatsApp = (student: any) => {
+    if (!student.mobileNo) return;
+    const when = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+    const msg = `Hi ${student.studentName},\n\nYou were marked absent for the ${student.batch?.name || 'class'} on ${when}.\n\nPlease let us know the reason or catch up on the study material.\n\nThank you!`;
+    Linking.openURL(`https://wa.me/91${String(student.mobileNo).replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(msg)}`).catch(() => notify('WhatsApp', 'Could not open WhatsApp.'));
+  };
   const selectedBatchName = batches.find(b => b._id === selectedBatch)?.name;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 120 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchAttendance(); }} />}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 220 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchAttendance(); }} />}>
         <ScreenHeader
           eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
           title="Attendance"
           right={<View style={{ flexDirection: 'row', gap: 8 }}>
             <IconButton name="warning-outline" label="Attendance defaulters" onPress={() => setShowDefaulters(true)} />
-            <IconButton name="document-text-outline" label="Download defaulters PDF" busy={downloading} onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${new Date().getFullYear()}/${new Date().getMonth() + 1}`, 'AttendanceDefaulters.pdf')} />
+            <IconButton name="document-text-outline" label="Download defaulters PDF" busy={downloading} onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${calendarYearFor(new Date().getMonth() + 1)}/${new Date().getMonth() + 1}`, 'AttendanceDefaulters.pdf')} />
           </View>}
         />
-        <ActionRow items={[{ icon: 'grid-outline', label: 'Bulk entry', onPress: () => router.push('/bulk_attendance' as any) }, { icon: 'calendar-outline', label: 'Full grid', onPress: () => setShowGrid(true) }]} />
+        <ActionRow items={[{ icon: 'grid-outline', label: 'Bulk entry', onPress: () => router.push('/bulk_attendance' as any) }, { icon: 'calendar-outline', label: 'Full grid', onPress: () => setShowGrid(true) }, { icon: 'mail-outline', label: emailing ? 'Sending...' : 'Email report', onPress: () => { if (!emailing) sendAttendanceEmails(); } }]} />
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 16, marginBottom: 12, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 16, borderWidth: 1, borderColor: colors.b, backgroundColor: colors.bgc }}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Previous day" onPress={() => shiftMarkDate(-1)} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="chevron-back" size={22} color={colors.pt} />
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Go to today" disabled={markDate === todayKeyNow} onPress={() => setMarkDate(todayKeyNow)} style={{ flex: 1, alignItems: 'center', minHeight: 44, justifyContent: 'center' }}>
+            <Text style={{ fontFamily: 'SpaceMono_700Bold', fontSize: 13, color: colors.fg }} numberOfLines={1}>{markDateLabel}</Text>
+            <Text style={{ fontFamily: 'SpaceMono_400Regular', fontSize: 10, letterSpacing: 1, color: markDate === todayKeyNow ? colors.gt : colors.pt }}>{markDate === todayKeyNow ? 'TODAY' : markDate > todayKeyNow ? 'UPCOMING · TAP FOR TODAY' : 'EARLIER DAY · TAP FOR TODAY'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Next day" onPress={() => shiftMarkDate(1)} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="chevron-forward" size={22} color={colors.pt} />
+          </TouchableOpacity>
+        </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
+          <TouchableOpacity accessibilityRole="button"
+            onPress={() => setSelectedBatch('ALL')}
+            style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === 'ALL' && { backgroundColor: colors.pm, borderColor: colors.pm }]}
+          >
+            <Text style={[styles.batchPillText, { color: colors.fdd }, selectedBatch === 'ALL' && { color: '#fff' }]}>All batches ({students.length})</Text>
+          </TouchableOpacity>
           {batches.map((batch) => (
             <TouchableOpacity accessibilityRole="button"
               key={batch._id}
@@ -258,6 +339,17 @@ export default function AttendanceScreen() {
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        {hasSessions && (
+          <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 12 }}>
+            {(['All', 'Morning', 'Evening'] as const).map((k) => (
+              <TouchableOpacity key={k} accessibilityRole="button" accessibilityState={{ selected: sessionFilter === k }} onPress={() => setSessionFilter(k)}
+                style={[styles.batchPill, { marginHorizontal: 0, backgroundColor: colors.bgc, borderColor: colors.b }, sessionFilter === k && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
+                <Text style={[styles.batchPillText, { color: colors.fdd }, sessionFilter === k && { color: '#fff' }]}>{k === 'All' ? 'All sessions' : k}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
 
         <View style={styles.quickActions}>
           <TouchableOpacity accessibilityRole="button" style={[styles.quickBtn, { backgroundColor: colors.bgc, borderColor: colors.b }]} onPress={() => markAll('P')}>
@@ -275,31 +367,39 @@ export default function AttendanceScreen() {
         </View>
 
         {batchStudents.length === 0 ? (
-          <Text style={[styles.emptyText, { color: colors.fdd }]}>No students in this batch.</Text>
+          <Text style={[styles.emptyText, { color: colors.fdd }]}>No students found.</Text>
         ) : (
           batchStudents.map((student, index) => {
             const mark = attendanceMarks[student.studentId];
+            const showBatchHead = selectedBatch === 'ALL' && (index === 0 || batchStudents[index - 1]?.batch?.name !== student.batch?.name);
             return (
-              <GlassCard key={index} style={styles.studentCard}>
+              <React.Fragment key={index}>
+              {showBatchHead ? <Text style={{ fontFamily: 'SpaceMono_700Bold', fontSize: 12, letterSpacing: 1.5, color: colors.pt, marginHorizontal: 20, marginTop: index === 0 ? 0 : 14, marginBottom: 6 }}>{String(student.batch?.name || 'NO BATCH').toUpperCase()}</Text> : null}
+              <GlassCard style={styles.studentCard}>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.studentName, { color: colors.fg }]}>{student.studentName}</Text>
-                  <Text style={[styles.studentMeta, { color: colors.fdd }]}>{student.studentId}</Text>
+                  <Text style={[styles.studentName, { color: colors.fg }]} numberOfLines={2}>{student.studentName}</Text>
+                  <Text style={[styles.studentMeta, { color: colors.fdd }]}>{student.studentId}{selectedBatch === 'ALL' && student.batch?.name ? `  ·  ${student.batch.name}` : ''}</Text>
                 </View>
+                {mark === 'A' && student.mobileNo ? (
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Message ${student.studentName}'s parent on WhatsApp`} onPress={() => askWhatsApp(student)} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+                    <Ionicons name="logo-whatsapp" size={22} color="#16a34a" />
+                  </TouchableOpacity>
+                ) : <View style={{ width: 44, height: 44 }} />}
                 <View style={styles.markButtons}>
-                  <TouchableOpacity accessibilityRole="button"
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${student.studentName || student.studentId}: present`} accessibilityState={{ selected: mark === 'P' }}
                     style={[styles.markBtn, { borderColor: colors.gt, backgroundColor: 'rgba(5,150,105,0.08)' }, mark === 'P' && { backgroundColor: colors.gt }]}
                     onPress={() => toggleMark(student.studentId, 'P')}
                   >
                     <Text style={[styles.markBtnText, { color: colors.fg }, mark === 'P' && { color: '#fff' }]}>P</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="button"
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${student.studentName || student.studentId}: absent`} accessibilityState={{ selected: mark === 'A' }}
                     style={[styles.markBtn, { borderColor: colors.rt, backgroundColor: 'rgba(220,38,38,0.08)' }, mark === 'A' && { backgroundColor: colors.rt }]}
                     onPress={() => toggleMark(student.studentId, 'A')}
                   >
                     <Text style={[styles.markBtnText, { color: colors.fg }, mark === 'A' && { color: '#fff' }]}>A</Text>
                   </TouchableOpacity>
                   <TouchableOpacity accessibilityRole="button"
-                    accessibilityLabel="Holiday"
+                    accessibilityLabel={`${student.studentName || student.studentId}: holiday`} accessibilityState={{ selected: mark === 'H' }}
                     style={[styles.markBtn, { borderColor: '#d97706', backgroundColor: 'rgba(217,119,6,0.08)' }, mark === 'H' && { backgroundColor: '#d97706' }]}
                     onPress={() => toggleMark(student.studentId, 'H')}
                   >
@@ -307,24 +407,26 @@ export default function AttendanceScreen() {
                   </TouchableOpacity>
                 </View>
               </GlassCard>
+              </React.Fragment>
             );
           })
         )}
 
-        {batchStudents.length > 0 && (
-          <View style={{ paddingHorizontal: 16, marginTop: 16 }}>
-            <Text style={[styles.markedCountText, { color: colors.fdd }]}>{markedCount}/{batchStudents.length} students marked</Text>
-            <PremiumButton
-              title="SAVE ATTENDANCE"
-              onPress={saveAttendance}
-              loading={saving}
-              icon={<Ionicons name="save-outline" size={20} color="#fff" />}
-            />
-          </View>
-        )}
       </ScrollView>
 
-      <Modal visible={showDefaulters} transparent animationType="slide">
+      {batchStudents.length > 0 && (
+        <View style={[styles.saveBar, { bottom: 74 + Math.max(insets.bottom, 8), backgroundColor: isDark ? '#0b0b14' : '#ffffff', borderColor: colors.b }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.markedCountText, { color: colors.fdd, textAlign: 'left', marginBottom: 6 }]}>{presentCount} present · {absentCount} absent{holidayCount ? ` · ${holidayCount} holiday` : ''}</Text>
+            <View style={[styles.progressTrack, { backgroundColor: colors.b }]}><View style={[styles.progressFill, { width: `${Math.round((presentCount / Math.max(batchStudents.length, 1)) * 100)}%`, backgroundColor: colors.gt }]} /></View>
+          </View>
+          <View style={{ width: 170 }}>
+            <PremiumButton title="SAVE" onPress={saveAttendance} loading={saving} icon={<Ionicons name="save-outline" size={18} color="#fff" />} />
+          </View>
+        </View>
+      )}
+
+      <Modal visible={showDefaulters} transparent animationType="slide" onRequestClose={() => setShowDefaulters(false)}>
         <View style={styles.modalOverlay}>
           <GlassCard style={[styles.modalContent, { maxHeight: '95%', height: '85%' }]} intensity={isDark ? 50 : 30}>
             <View style={styles.modalHeader}>
@@ -359,10 +461,10 @@ export default function AttendanceScreen() {
                     <View key={index} style={{ flexDirection: 'row', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.bd }}>
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.studentName, { color: colors.fg }]}>{student.studentName}</Text>
-                        <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId} • {student.mobileNo}</Text>
+                        <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId}{student.standard ? `  ·  ${student.standard}` : ''}  ·  {student.present || 0} present, {student.absent || 0} absent</Text>
                       </View>
                       <View style={{ justifyContent: 'center' }}>
-                        <Text style={[styles.percentText, { color: colors.rt, fontFamily: 'Unbounded_700Bold' }]}>Low</Text>
+                        <Text style={[styles.percentText, { color: colors.rt, fontFamily: 'Unbounded_700Bold' }]}>{Math.round(Number(student.percentage) || 0)}%</Text>
                       </View>
                     </View>
                   ))}
@@ -372,7 +474,7 @@ export default function AttendanceScreen() {
 
             <PremiumButton
               title="DOWNLOAD DEFAULTERS PDF"
-              onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${new Date().getFullYear()}/${defaultersMonth}`, `AttendanceDefaulters_${defaultersMonth}.pdf`)}
+              onPress={() => downloadPDF(`/teacher/attendance/defaulters/pdf/${calendarYearFor(Number(defaultersMonth))}/${defaultersMonth}`, `AttendanceDefaulters_${defaultersMonth}.pdf`)}
               loading={downloading}
               style={{ marginTop: 16 }}
             />
@@ -381,7 +483,7 @@ export default function AttendanceScreen() {
       </Modal>
 
       {/* Detailed Month Grid */}
-      <Modal visible={showGrid} transparent animationType="slide">
+      <Modal visible={showGrid} transparent animationType="slide" onRequestClose={() => setShowGrid(false)}>
         <View style={styles.modalOverlay}>
           <GlassCard style={[styles.modalContent, { maxHeight: '95%', height: '90%' }]} intensity={isDark ? 50 : 30}>
             <View style={styles.modalHeader}>
@@ -482,7 +584,7 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   glassCard: { padding: 0 },
   monthNav: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12 },
-  navArrow: { fontSize: 18, padding: 8 },
+  navArrow: { fontSize: 18, paddingVertical: 13, paddingHorizontal: 16, minWidth: 48, textAlign: 'center' },
   monthTitle: { fontFamily: 'Unbounded_700Bold', fontSize: 16 },
   statsRow: { flexDirection: 'row', paddingHorizontal: 16, marginVertical: 16, gap: 10 },
   statBox: { flex: 1, padding: 14, alignItems: 'center' },
@@ -518,13 +620,16 @@ const styles = StyleSheet.create({
   batchPillText: { fontFamily: 'SpaceMono_400Regular', fontSize: 12 },
   quickActions: { flexDirection: 'row', paddingHorizontal: 16, marginBottom: 12, gap: 10 },
   quickBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderRadius: 12, paddingVertical: 12 },
-  quickBtnText: { fontFamily: 'SpaceMono_700Bold', fontSize: 10, letterSpacing: 1 },
+  quickBtnText: { fontFamily: 'SpaceMono_700Bold', fontSize: 9.5, letterSpacing: 0.4 },
   studentCard: { flexDirection: 'row', marginHorizontal: 16, marginBottom: 8, padding: 14, borderRadius: 14, alignItems: 'center' },
-  studentName: { fontFamily: 'Inter_600SemiBold', fontSize: 15 },
+  studentName: { fontFamily: 'Inter_600SemiBold', fontSize: 14 },
   studentMeta: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, marginTop: 2 },
-  markButtons: { flexDirection: 'row', gap: 8 },
-  markBtn: { width: 42, height: 42, borderRadius: 12, justifyContent: 'center', alignItems: 'center', borderWidth: 2 },
+  markButtons: { flexDirection: 'row', gap: 10 },
+  markBtn: { width: 48, height: 48, borderRadius: 14, justifyContent: 'center', alignItems: 'center', borderWidth: 2 },
   markBtnText: { fontFamily: 'Unbounded_700Bold', fontSize: 14 },
+  saveBar: { position: 'absolute', left: 12, right: 12, flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12, borderRadius: 18, borderWidth: 1, elevation: 6, shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
+  progressTrack: { height: 8, borderRadius: 4, overflow: 'hidden' },
+  progressFill: { height: 8, borderRadius: 4 },
   markedCountText: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, textAlign: 'center', marginBottom: 8 },
   emptyText: { textAlign: 'center', marginTop: 40, fontFamily: 'Inter_400Regular', fontStyle: 'italic' },
   

@@ -46,7 +46,7 @@ export function ScreenHeader({ eyebrow, title, right, accent }: { eyebrow?: stri
   const router = useRouter();
   const path = usePathname();
   // Screens reached from the More tab (not tabs themselves) get a back arrow.
-  const isSub = /\/(students|leaderboard|timetable|content|solutions|profile|batches|teachers|syllabus|reports|bulk_attendance|bulk_fees|money|attendance_detail|take_test)$/.test(path || '');
+  const isSub = /\/(students|leaderboard|timetable|content|solutions|profile|batches|teachers|syllabus|reports|bulk_attendance|bulk_fees|money|attendance_detail|take_test|bulk_tests|bulk_students|notices)$/.test(path || '');
   return (
     <View style={styles.header}>
       {isSub && router.canGoBack() ? (
@@ -70,7 +70,7 @@ export function Avatar({ label, size = 40 }: { label: string; size?: number }) {
   const { colors } = useTheme();
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.p, alignItems: 'center', justifyContent: 'center' }}>
-      <Text style={{ fontFamily: 'Unbounded_700Bold', fontSize: size * 0.36, color: '#ffffff' }}>{(label || '?').trim().charAt(0).toUpperCase()}</Text>
+      <Text style={{ fontFamily: 'Unbounded_700Bold', fontSize: size * 0.34, color: '#ffffff' }} numberOfLines={1}>{(label || '?').trim().split(/\s+/).slice(0, 2).map((w) => w.charAt(0)).join('').toUpperCase() || '?'}</Text>
     </View>
   );
 }

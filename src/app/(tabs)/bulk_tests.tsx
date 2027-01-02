@@ -9,10 +9,12 @@ import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../context/ThemeContext';
 import { notify } from '../../utils/notify';
+import DateField from '../../components/DateField';
 import { ScreenHeader, ScreenSkeleton, Tap, RowIcon } from '../../components/ui';
 
 type Row = { key: number; testName: string; batchId: string; subject: string; topic: string; totalMarks: string; testDate: string };
-const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+import { todayIST } from '../../utils/ist';
+const today = () => todayIST();
 // "Class Test 4" -> "Class Test 5"
 const nextName = (s: string) => /(\d+)(?!.*\d)/.test(s) ? s.replace(/(\d+)(?!.*\d)/, (n) => String(parseInt(n, 10) + 1)) : s;
 
@@ -46,6 +48,8 @@ export default function BulkTests() {
 
   const save = async () => {
     if (filled.length === 0) { notify('Nothing to save', 'Give at least one test a name.'); return; }
+    const bad = filled.findIndex((r) => !r.batchId || !(Number(r.totalMarks) > 0) || !r.testDate);
+    if (bad >= 0) { notify('Missing details', `Test ${rows.indexOf(filled[bad]) + 1} needs a batch, total marks above 0 and a date.`); return; }
     setSaving(true);
     try {
       const res = await client.post('/staff/tests/bulk-create', { tests: filled.map((r) => ({ testName: r.testName, batchId: r.batchId, subject: r.subject, topic: r.topic, totalMarks: Number(r.totalMarks), testDate: r.testDate })) });
@@ -60,10 +64,7 @@ export default function BulkTests() {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 150 + tabH }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Tap onPress={() => router.back()} label="Go back" style={{ width: 44, height: 44, marginLeft: 8, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-back" size={22} color={colors.fg} /></Tap>
-          <View style={{ flex: 1 }}><ScreenHeader eyebrow="Create many at once" title="Bulk Tests" /></View>
-        </View>
+        <ScreenHeader eyebrow="Create many at once" title="Bulk Tests" />
         {rows.map((r, i) => (
           <GlassCard key={r.key} style={styles.card}>
             <View style={styles.head}>
@@ -84,7 +85,7 @@ export default function BulkTests() {
             </View>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput style={[input, { flex: 1 }]} value={r.totalMarks} onChangeText={(v) => set(r.key, { totalMarks: v.replace(/[^\d]/g, '') })} keyboardType="number-pad" placeholder="Total marks" placeholderTextColor={colors.fdd} accessibilityLabel={`Test ${i + 1} total marks`} />
-              <TextInput style={[input, { flex: 1 }]} value={r.testDate} onChangeText={(v) => set(r.key, { testDate: v })} placeholder="YYYY-MM-DD" placeholderTextColor={colors.fdd} accessibilityLabel={`Test ${i + 1} date`} />
+              <View style={{ flex: 1.3 }}><DateField label={`Test ${i + 1} date`} value={r.testDate} onChange={(v) => set(r.key, { testDate: v })} placeholder="Date" /></View>
             </View>
           </GlassCard>
         ))}

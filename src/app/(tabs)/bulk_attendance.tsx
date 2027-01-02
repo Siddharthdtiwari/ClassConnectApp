@@ -8,7 +8,7 @@ import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
 import { notify } from '../../utils/notify';
 import { cget } from '../../api/cache';
-import { ScrollHint } from '../../components/ui';
+import { ScreenHeader, HeaderButton, ScreenSkeleton } from '../../components/ui';
 
 export default function BulkAttendanceScreen() {
   const router = useRouter();
@@ -60,6 +60,15 @@ export default function BulkAttendanceScreen() {
     setHasChanges(true);
   };
 
+  // Deactivated students are not shown (the website hides them too).
+  const [inactiveKeys, setInactiveKeys] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    cget('/teacher/attendance').then((r: any) => {
+      setInactiveKeys(new Set((r.data?.students || []).filter((s: any) => s.isActive === false).map((s: any) => `${s.studentId}|${typeof s.batch === 'object' ? s.batch?._id : s.batch}`)));
+    }).catch(() => {});
+  }, []);
+  const visibleStudents: any[] = (data?.students || []).filter((s: any) => s.isActive !== false && !inactiveKeys.has(`${s.studentId}|${s.batch}`));
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -69,14 +78,16 @@ export default function BulkAttendanceScreen() {
       // dateStr: [{studentId, batch, status}]
       
       data.daysArray.forEach((dateStr: string) => {
-        data.students.forEach((student: any) => {
+        visibleStudents.forEach((student: any) => {
           const status = attendanceMatrix[dateStr]?.[student.studentId];
-          if (status) {
+          const before = data?.attendanceMap?.[dateStr]?.[student.studentId];
+          // A cell that had a saved mark and is now blank is sent as "" so the server removes that mark.
+          if (status || before) {
             if (!payload[dateStr]) payload[dateStr] = [];
             payload[dateStr].push({
               studentId: student.studentId,
               batch: student.batch,
-              status
+              status: status || ''
             });
           }
         });
@@ -92,81 +103,84 @@ export default function BulkAttendanceScreen() {
     }
   };
 
+  const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const moveMonth = (delta: number) => {
+    if (hasChanges) { notify('Unsaved changes', 'Save this month first, or the marks you changed will be lost.', [{ text: 'Stay', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { setHasChanges(false); shift(delta); } }]); return; }
+    shift(delta);
+  };
+  const shift = (delta: number) => {
+    const d = new Date(selectedYear, selectedMonth - 1 + delta, 1);
+    setSelectedMonth(d.getMonth() + 1); setSelectedYear(d.getFullYear());
+  };
+  const CELL = 44, ROW = 48, NAME = 118;
+
   if (loading && !data) {
-    return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
+    return <ScreenSkeleton />;
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <View style={[styles.header, { backgroundColor: isDark ? colors.bg2 : '#fff', borderBottomColor: colors.b }]}>
-        <TouchableOpacity accessibilityRole="button" onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color={colors.fg} />
+      <ScreenHeader eyebrow="Matrix spreadsheet entry" title="Bulk Attendance" right={<HeaderButton label={saving ? 'Saving' : 'Save'} onPress={() => { if (hasChanges && !saving) handleSave(); }} />} />
+
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 16, marginBottom: 8 }}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Previous month" onPress={() => moveMonth(-1)} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="chevron-back" size={22} color={colors.fg} />
         </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: colors.fg }]}>Bulk Attendance</Text>
-          <Text style={[styles.subtitle, { color: colors.fdd }]}>Matrix Spreadsheet Entry</Text>
-        </View>
-        <TouchableOpacity accessibilityRole="button" 
-          onPress={handleSave} 
-          disabled={!hasChanges || saving}
-          style={[styles.saveBtn, { backgroundColor: colors.pm }, (!hasChanges || saving) && { opacity: 0.5 }]}
-        >
-          {saving ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.saveBtnText}>Save</Text>}
+        <Text style={[styles.title, { color: colors.fg, fontSize: 15 }]}>{MONTHS[selectedMonth - 1]} {selectedYear}</Text>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Next month" onPress={() => moveMonth(1)} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="chevron-forward" size={22} color={colors.fg} />
         </TouchableOpacity>
       </View>
+      <Text style={[styles.subtitle, { color: colors.fdd, marginHorizontal: 16, marginBottom: 10 }]}>Tap a box to cycle: P (present), A (absent), H (holiday), blank.{hasChanges ? '  Unsaved changes.' : ''}</Text>
 
-      {/* Matrix */}
-      <ScrollView bounces={false} style={{ flex: 1 }}>
-        <ScrollHint />
-        <ScrollView horizontal bounces={false} contentContainerStyle={{ padding: 16 }}>
-          <GlassCard style={[styles.table, { padding: 0 }]} intensity={isDark ? 40 : 20}>
-            {/* Header Row */}
-            <View style={[styles.headerRow, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(124,58,237,0.05)', borderBottomColor: colors.pm }]}>
-              <View style={[styles.cell, styles.stickyCol, styles.headerCell, { width: 150, backgroundColor: 'transparent', borderRightColor: colors.b }]}>
-                <Text style={[styles.headerText, { color: colors.p }]}>Student</Text>
-              </View>
-              {data?.daysArray.map((date: string) => {
-                const dayNum = date.split('-')[2];
-                return (
-                  <View key={date} style={[styles.cell, styles.headerCell, { width: 40, borderRightColor: colors.b }]}>
-                    <Text style={[styles.headerText, { color: colors.p }]}>{dayNum}</Text>
-                  </View>
-                );
-              })}
+      <ScrollView bounces={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 120 }}>
+        <GlassCard style={[styles.table, { padding: 0, marginHorizontal: 16, flexDirection: 'row' }]} intensity={isDark ? 40 : 20}>
+          {/* Names stay in place while the days scroll sideways */}
+          <View style={{ width: NAME, borderRightWidth: 1, borderRightColor: colors.b }}>
+            <View style={[styles.headerRow, { height: 40, justifyContent: 'center', paddingHorizontal: 8, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(124,58,237,0.05)', borderBottomColor: colors.pm }]}>
+              <Text style={[styles.headerText, { color: colors.p }]}>Student</Text>
             </View>
-
-            {/* Data Rows */}
-            {data?.students.map((student: any) => (
-              <View key={student.studentId} style={[styles.row, { borderBottomColor: colors.b }]}>
-                <View style={[styles.cell, styles.stickyCol, { width: 150, backgroundColor: 'transparent', borderRightColor: colors.b }]}>
-                  <Text style={[styles.studentName, { color: colors.fg }]} numberOfLines={1}>{student.studentName}</Text>
-                  <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId}</Text>
-                </View>
-                {data?.daysArray.map((date: string) => {
-                  const status = attendanceMatrix[date]?.[student.studentId] || '';
-                  
-                  let cellStyle = styles.statusEmpty;
-                  let textStyle = styles.textEmpty;
-                  
-                  if (status === 'P') { cellStyle = styles.statusP; textStyle = styles.textP; }
-                  else if (status === 'A') { cellStyle = styles.statusA; textStyle = styles.textA; }
-                  else if (status === 'H') { cellStyle = styles.statusH; textStyle = styles.textH; }
-
-                  return (
-                    <TouchableOpacity accessibilityRole="button" 
-                      key={date} 
-                      style={[styles.cell, { width: 40, alignItems: 'center', borderRightColor: colors.b }, cellStyle, !status && { backgroundColor: 'transparent' }]}
-                      onPress={() => cycleStatus(date, student.studentId)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.statusText, textStyle, !status && { color: colors.fdd }]}>{status || '-'}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
+            {visibleStudents.map((student: any) => (
+              <View key={student.studentId} style={{ height: ROW, justifyContent: 'center', paddingHorizontal: 8, borderBottomWidth: 1, borderBottomColor: colors.b }}>
+                <Text style={[styles.studentName, { color: colors.fg }]} numberOfLines={1}>{student.studentName}</Text>
+                <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId}</Text>
               </View>
             ))}
-          </GlassCard>
-        </ScrollView>
+          </View>
+          <ScrollView horizontal bounces={false} showsHorizontalScrollIndicator>
+            <View>
+              <View style={[styles.headerRow, { height: 40, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(124,58,237,0.05)', borderBottomColor: colors.pm }]}>
+                {data?.daysArray.map((date: string) => (
+                  <View key={date} style={{ width: CELL, alignItems: 'center', justifyContent: 'center', borderRightWidth: 1, borderRightColor: colors.b }}>
+                    <Text style={[styles.headerText, { color: colors.p }]}>{Number(date.split('-')[2])}</Text>
+                  </View>
+                ))}
+              </View>
+              {visibleStudents.map((student: any) => (
+                <View key={student.studentId} style={{ flexDirection: 'row', height: ROW, borderBottomWidth: 1, borderBottomColor: colors.b }}>
+                  {data?.daysArray.map((date: string) => {
+                    const status = attendanceMatrix[date]?.[student.studentId] || '';
+                    let cellStyle: any = styles.statusEmpty;
+                    let textStyle: any = styles.textEmpty;
+                    if (status === 'P') { cellStyle = styles.statusP; textStyle = styles.textP; }
+                    else if (status === 'A') { cellStyle = styles.statusA; textStyle = styles.textA; }
+                    else if (status === 'H') { cellStyle = styles.statusH; textStyle = styles.textH; }
+                    return (
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${student.studentName}, day ${Number(date.split('-')[2])}, ${status || 'not marked'}`}
+                        key={date}
+                        style={[{ width: CELL, height: ROW, alignItems: 'center', justifyContent: 'center', borderRightWidth: 1, borderRightColor: colors.b }, cellStyle]}
+                        onPress={() => cycleStatus(date, student.studentId)}
+                        activeOpacity={0.7}
+                      >
+                        <Text style={[styles.statusText, textStyle, !status && { color: colors.fdd }]}>{status || '-'}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+        </GlassCard>
       </ScrollView>
     </View>
   );

@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
+import { useStaffRole } from '../../hooks/useStaffRole';
 import { ScreenHeader, IconButton, HeaderButton } from '../../components/ui';
 import { ScreenSkeleton } from '../../components/ui';
 import { cget } from '../../api/cache';
@@ -21,17 +22,22 @@ export default function ReportsScreen() {
   const [consolidated, setConsolidated] = useState<Record<string, any>>({});
   const [scoresBatch, setScoresBatch] = useState<string | null>(null);
   const { colors, isDark } = useTheme();
+  const staff = useStaffRole();
+  // Which lists could not be loaded (a permission refusal is not a failure: that part is simply not for this role).
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
 
   const fetchReports = async () => {
     try {
       // One failing request (for example the audit log, which only admins may open) must not blank the whole screen.
-      const safe = (path: string) => cget(path).catch((e: any) => { console.warn('Reports: ' + path + ' failed', e?.response?.status); return { data: {} as any }; });
+      const bad: Record<string, boolean> = {};
+      const safe = (path: string) => cget(path).catch((e: any) => { console.warn('Reports: ' + path + ' failed', e?.response?.status); if (e?.response?.status !== 403) bad[path] = true; return { data: {} as any }; });
       const [revRes, auditRes, commRes, scoresRes] = await Promise.all([
         safe('/teacher/reports/revenue'),
         safe('/teacher/reports/audit'),
         safe('/teacher/reports/communications'),
         safe('/teacher/scores/consolidated')
       ]);
+      setFailed({ revenue: !!bad['/teacher/reports/revenue'], audit: !!bad['/teacher/reports/audit'], comms: !!bad['/teacher/reports/communications'] });
       setRevenue(revRes.data);
       setAuditLogs(auditRes.data.logs || []);
       setCommLogs(commRes.data.logs || []);
@@ -81,11 +87,16 @@ export default function ReportsScreen() {
           </TouchableOpacity>
         </View>
 
-        {activeTab === 'Revenue' ? (
+        {(activeTab === 'Revenue' && failed.revenue) || (activeTab === 'Audit' && failed.audit) || (activeTab === 'Communications' && failed.comms) ? (
+          <View style={styles.emptyContainer}>
+            <Ionicons name="cloud-offline-outline" size={40} color={colors.pt} />
+            <Text style={[styles.emptyText, { color: colors.fdd }]}>Could not load this. Pull down to try again.</Text>
+          </View>
+        ) : activeTab === 'Revenue' ? (
           <View>
             <GlassCard style={styles.revenueCard}>
               <Text style={[styles.cardTitle, { color: colors.fg }]}>Total Revenue</Text>
-              <Text style={[styles.revenueAmount, { color: colors.gt }]}>₹{Number(revenue?.totalRevenue || 0).toLocaleString('en-IN')}</Text>
+              <Text style={[styles.revenueAmount, { color: colors.gt }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>₹{Number(revenue?.totalRevenue || 0).toLocaleString('en-IN')}</Text>
               <Text style={[styles.metaText, { color: colors.fdd }]}>From {revenue?.paymentCount || 0} successful payments</Text>
               
               <View style={styles.divider} />
@@ -114,7 +125,7 @@ export default function ReportsScreen() {
                 return (
                   <View key={month} style={[styles.monthRow, { borderBottomColor: colors.b }]}>
                     <Text style={[styles.monthName, { color: colors.fg }]}>{month}</Text>
-                    <Text style={[styles.monthAmt, { color: colors.gt }]}>₹{amt}</Text>
+                    <Text style={[styles.monthAmt, { color: colors.gt }]}>₹{Number(amt).toLocaleString('en-IN')}</Text>
                   </View>
                 );
               })}
@@ -124,10 +135,10 @@ export default function ReportsScreen() {
           auditLogs.length === 0 ? (
             <View style={styles.emptyContainer}>
               <Ionicons name="create-outline" size={40} color={colors.pt} />
-              <Text style={[styles.emptyText, { color: colors.fdd }]}>No audit logs found.</Text>
+              <Text style={[styles.emptyText, { color: colors.fdd }]}>{staff.known && !staff.isAdmin ? 'Only admins can see the audit log.' : 'No audit logs found.'}</Text>
             </View>
           ) : (
-            auditLogs.map((log: any, index: number) => (
+            auditLogs.slice(0, 150).map((log: any, index: number) => (
               <GlassCard key={index} style={styles.card}>
                 <View style={[styles.iconBox, { backgroundColor: isDark ? colors.bg2 : '#F5F1FC' }]}>
                   <Ionicons name="document-text" size={20} color={colors.p} />
@@ -216,7 +227,7 @@ export default function ReportsScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.actionText, { color: colors.fg }]}>{log.type} to {log.recipient}</Text>
                   <Text style={[styles.detailsText, { color: colors.fdd }]}>{log.message}</Text>
-                  <Text style={[styles.dateText, { color: colors.fdd }]}>{new Date(log.dateSent).toLocaleString()}</Text>
+                  <Text style={[styles.dateText, { color: colors.fdd }]}>{new Date(log.dateSent).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })}</Text>
                 </View>
               </GlassCard>
             ))

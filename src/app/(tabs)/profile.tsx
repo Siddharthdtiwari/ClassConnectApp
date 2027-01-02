@@ -26,6 +26,7 @@ export default function ProfileScreen() {
   const [editEmail, setEditEmail] = useState('');
   const [editMobile, setEditMobile] = useState('');
   const [editPassword, setEditPassword] = useState('');
+  const [editCurrent, setEditCurrent] = useState('');
   const [saving, setSaving] = useState(false);
   const { colors, isDark } = useTheme();
 
@@ -89,10 +90,12 @@ export default function ProfileScreen() {
     setEditEmail(profile?.email || user?.email || '');
     setEditMobile(profile?.mobileNo || user?.mobileNo || '');
     setEditPassword('');
+    setEditCurrent('');
     setShowEdit(true);
   };
 
   const handleSaveProfile = async () => {
+    if (editPassword && !editCurrent) { notify('Current password needed', 'Type your current password to set a new one.'); return; }
     setSaving(true);
     try {
       const endpoint = user?.role === 'student' ? '/student/profile' : '/teacher/profile';
@@ -100,13 +103,14 @@ export default function ProfileScreen() {
         name: editName,
         email: editEmail,
         mobileNo: editMobile,
-        password: editPassword || undefined
+        password: editPassword || undefined,
+        currentPassword: editPassword ? editCurrent : undefined
       });
       notify('Success', 'Profile updated successfully!');
       setShowEdit(false);
       fetchProfile();
-    } catch (err) {
-      notify('Error', 'Failed to update profile');
+    } catch (err: any) {
+      notify('Error', err?.response?.data?.error || err?.response?.data?.message || 'Failed to update profile');
     } finally {
       setSaving(false);
     }
@@ -122,10 +126,10 @@ export default function ProfileScreen() {
     { icon: 'mail-outline' as const, label: 'Email', value: profile?.email || 'Not registered' },
     { icon: 'call-outline' as const, label: 'Mobile', value: profile?.mobileNo || 'Not registered' },
     { icon: 'layers-outline' as const, label: 'Batch', value: profile?.batch?.name || 'Unassigned' },
-    { icon: 'cash-outline' as const, label: 'Monthly Fee', value: profile?.monthlyFee != null ? `₹${Number(profile.monthlyFee).toLocaleString()}` : '—' },
+    { icon: 'cash-outline' as const, label: 'Monthly Fee', value: profile?.monthlyFee != null ? `₹${Number(profile.monthlyFee).toLocaleString('en-IN')}` : '—' },
     { icon: 'star-outline' as const, label: 'Points', value: `${Math.trunc(profile?.points || 0)}` },
     { icon: 'trophy-outline' as const, label: 'Rank', value: profile?.rank ? `#${profile.rank}` : '—' },
-    { icon: 'calendar-outline' as const, label: 'Attendance', value: profile?.attendance ? `${profile.attendance}%` : '—' },
+    { icon: 'calendar-outline' as const, label: 'Attendance', value: profile?.attendance != null ? `${Math.round(Number(profile.attendance) || 0)}%` : '—' },
   ];
 
   const teacherFields = [
@@ -172,16 +176,20 @@ export default function ProfileScreen() {
       </GlassCard>
 
       {/* Edit Profile Modal */}
-      <Modal visible={showEdit} transparent animationType="slide">
+      <Modal visible={showEdit} transparent animationType="slide" onRequestClose={() => setShowEdit(false)}>
         <View style={styles.modalOverlay}>
           <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
+<ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: colors.fg }]}>Edit Profile</Text>
               <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowEdit(false)} />
             </View>
 
-            <Text style={[styles.fieldLabel, { color: colors.fdd }]}>FULL NAME</Text>
-            <GlassInput value={editName} onChangeText={setEditName} placeholder="Your name" />
+            {/* A student's name is set by the centre; the server ignores changes, so the box is not shown to them. */}
+            {!isStudent && (<>
+              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>FULL NAME</Text>
+              <GlassInput value={editName} onChangeText={setEditName} placeholder="Your name" />
+            </>)}
 
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>EMAIL ADDRESS</Text>
             <GlassInput value={editEmail} onChangeText={setEditEmail} keyboardType="email-address" autoCapitalize="none" placeholder="Email" />
@@ -192,13 +200,21 @@ export default function ProfileScreen() {
             <Text style={[styles.fieldLabel, { color: colors.fdd }]}>NEW PASSWORD (Optional)</Text>
             <GlassInput value={editPassword} onChangeText={setEditPassword} placeholder="Leave blank to keep current" secureTextEntry />
 
+            {editPassword ? (
+              <>
+                <Text style={[styles.fieldLabel, { color: colors.fdd }]}>CURRENT PASSWORD (needed to change it)</Text>
+                <GlassInput value={editCurrent} onChangeText={setEditCurrent} placeholder="Your current password" secureTextEntry />
+              </>
+            ) : null}
+
             <PremiumButton
               title="SAVE CHANGES"
               onPress={handleSaveProfile}
               loading={saving}
               style={{ marginTop: 8 }}
             />
-          </GlassCard>
+          </ScrollView>
+</GlassCard>
         </View>
       </Modal>
     </ScrollView>
@@ -213,7 +229,7 @@ const styles = StyleSheet.create({
     padding: 28,
     alignItems: 'center',
     overflow: 'hidden',
-    marginTop: 56,
+    marginTop: 4,
   },
   avatar: {
     width: 88,
@@ -241,7 +257,7 @@ const styles = StyleSheet.create({
   infoLabel: { fontFamily: 'SpaceMono_400Regular', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1 },
   infoValue: { fontFamily: 'Unbounded_700Bold', fontSize: 13, maxWidth: '50%', textAlign: 'right' },
   
-  editBtn: { position: 'absolute', top: 16, right: 16, width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  editBtn: { position: 'absolute', top: 16, right: 12, width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   
   // Modal
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.50)', justifyContent: 'flex-end' },

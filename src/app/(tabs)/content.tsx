@@ -11,7 +11,7 @@ import GlassInput from '../../components/GlassInput';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
 import { swrGet } from '../../api/cache';
-import { ScreenSkeleton, RowIcon } from '../../components/ui';
+import { ScreenSkeleton, RowIcon, ScreenHeader, IconButton } from '../../components/ui';
 import { openDoc } from '../../utils/docs';
 import { notify } from '../../utils/notify';
 import { Modal } from '../../components/KModal';
@@ -20,6 +20,10 @@ import { useListView } from '../../components/ListTools';
 
 export default function ContentScreen() {
   const { user } = useAuth();
+  // Pick several materials and repost them together into the current academic year
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [reposting, setReposting] = useState(false);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -27,7 +31,7 @@ export default function ContentScreen() {
   // Teacher State
   const [showModal, setShowModal] = useState(false);
   const [batches, setBatches] = useState<any[]>([]);
-  const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
+  const [selectedBatch, setSelectedBatch] = useState<string | null>('ALL');
   const [saving, setSaving] = useState(false);
   const [editingMaterial, setEditingMaterial] = useState<any>(null);
 
@@ -37,6 +41,7 @@ export default function ContentScreen() {
   const [description, setDescription] = useState('');
   const [link, setLink] = useState('');
   const [materialFile, setMaterialFile] = useState<any>(null);
+  const [formBatch, setFormBatch] = useState('');
   const { colors, isDark } = useTheme();
 
   const fetchContent = async () => {
@@ -47,7 +52,6 @@ export default function ContentScreen() {
       if (user?.role === 'teacher') {
         await swrGet('/teacher/batches', (b: any) => {
         setBatches(b.batches || []);
-        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
       }, 30000);
       }
     } catch (err) {
@@ -81,11 +85,12 @@ export default function ContentScreen() {
       notify('Error', 'Subject and either a Link or a File are required.');
       return;
     }
+    if (!editingMaterial && !formBatch) { notify('Pick a batch', 'Choose which batch this is for.'); return; }
 
     setSaving(true);
     try {
       let formData = new FormData();
-      formData.append('batchId', selectedBatch || '');
+      formData.append('batchId', (editingMaterial ? (typeof editingMaterial.batch === 'object' ? editingMaterial.batch?._id : editingMaterial.batch) : formBatch) || selectedBatch || '');
       formData.append('subject', subject);
       formData.append('materialType', materialType);
       formData.append('description', description);
@@ -121,6 +126,23 @@ export default function ContentScreen() {
     }
   };
 
+  const repostPicked = () => {
+    if (!picked.length) return;
+    const n = picked.length;
+    notify('Repost to current year', `Copy ${n} material${n === 1 ? '' : 's'} into the matching batch of the current academic year? Ones already there are skipped.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Repost', onPress: async () => {
+        setReposting(true);
+        try {
+          const res = await client.post('/staff/materials/repost-multiple', { ids: picked });
+          setPicking(false); setPicked([]); setRefreshing(true); fetchContent();
+          notify('Reposted', res.data?.message || 'Done.');
+        } catch (err: any) { notify('Could not repost', err.response?.data?.message || 'Failed to repost materials.'); }
+        finally { setReposting(false); }
+      } },
+    ]);
+  };
+
   const handleRepostMaterial = (material: any) => {
     notify(
       'Repost to current year',
@@ -154,7 +176,7 @@ export default function ContentScreen() {
   };
 
   const allMaterials = data?.materials || [];
-  const batchMaterials = user?.role === 'teacher' && selectedBatch
+  const batchMaterials = user?.role === 'teacher' && selectedBatch && selectedBatch !== 'ALL'
     ? allMaterials.filter((m: any) => typeof m.batch === 'object' ? m.batch._id === selectedBatch : m.batch === selectedBatch)
     : allMaterials;
   const list = useListView(batchMaterials, { text: (m: any) => `${m.subject || ''} ${m.title || ''} ${m.materialType || ''}`, name: (m: any) => m.subject || m.title || '', date: (m: any) => m.createdAt }, ['newest', 'name', 'oldest'], 'Search materials');
@@ -189,25 +211,17 @@ export default function ContentScreen() {
         
         {/* Teacher Banner */}
         {user?.role === 'teacher' ? (
-          <View style={styles.teacherBanner}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.teacherBannerTitle, { color: colors.fg }]}>Study Materials</Text>
-              <Text style={[styles.teacherBannerSub, { color: colors.fdd }]}>Share resources & links</Text>
-            </View>
-            <TouchableOpacity accessibilityRole="button" onPress={() => { resetForm(); setShowModal(true); }} style={[styles.addBtn, { backgroundColor: colors.bgc }]}>
-              <Ionicons name="add" size={24} color={colors.pm} />
-            </TouchableOpacity>
-          </View>
+          <ScreenHeader eyebrow="Share resources and links" title="Study Materials" right={<View style={{ flexDirection: 'row', gap: 8 }}><IconButton name={picking ? 'close' : 'copy-outline'} label={picking ? 'Stop selecting' : 'Select materials to repost'} onPress={() => { setPicking(!picking); setPicked([]); }} /><IconButton name="add" label="Share a resource" onPress={() => { resetForm(); setFormBatch(selectedBatch && selectedBatch !== 'ALL' ? selectedBatch : ''); setShowModal(true); }} /></View>} />
         ) : (
-          <GlassCard style={[styles.glassCard, { margin: 16, marginTop: 16 }]}>
-            <Text style={[styles.sectionTitle, { color: colors.fg }]}>Study Materials</Text>
-            <Text style={[styles.metaText, { color: colors.fdd }]}>{materials.length} resources available</Text>
-          </GlassCard>
+          <ScreenHeader eyebrow={`${materials.length} resource${materials.length === 1 ? '' : 's'} available`} title="Study Materials" />
         )}
 
         {/* Batch Selector for Teacher */}
         {user?.role === 'teacher' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
+            <TouchableOpacity accessibilityRole="button" onPress={() => setSelectedBatch('ALL')} style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === 'ALL' && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
+              <Text style={[styles.batchPillText, { color: colors.fdd }, selectedBatch === 'ALL' && { color: '#fff' }]}>All batches</Text>
+            </TouchableOpacity>
             {batches.map((batch) => (
               <TouchableOpacity accessibilityRole="button"
                 key={batch._id}
@@ -232,8 +246,8 @@ export default function ContentScreen() {
         ) : (
           materials.map((material: any, index: number) => (
             <TouchableOpacity accessibilityRole="button" key={index} activeOpacity={0.7}
-              style={styles.materialCard}
               onPress={() => {
+                if (picking) { setPicked(picked.includes(material._id) ? picked.filter((x) => x !== material._id) : [...picked, material._id]); return; }
                 const target = material.fileUrl || material.filePath || material.url || material.link;
                 if (!openDoc(target, material.subject || material.title || 'Study material')) openSafeUrl(target);
               }}
@@ -247,7 +261,9 @@ export default function ContentScreen() {
                   <Text style={[styles.materialMeta, { color: colors.fdd }]}>{material.materialType || 'General'} • {material.description || 'No description'}</Text>
                   <Text style={[styles.materialDate, { color: colors.fdd }]}>{new Date(material.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</Text>
                 </View>
-                {user?.role === 'teacher' ? (
+                {user?.role === 'teacher' && picking ? (
+                  <Ionicons name={picked.includes(material._id) ? 'checkbox' : 'square-outline'} size={26} color={picked.includes(material._id) ? colors.pm : colors.fdd} />
+                ) : user?.role === 'teacher' ? (
                   <View style={{ flexDirection: 'row' }}>
                     <RowIcon name="pencil" size={19} color={colors.p} label="Edit" onPress={() => openEditModal(material)} />
                     <RowIcon name="refresh-circle-outline" size={21} color={colors.pm} label="Repost to this year" onPress={() => handleRepostMaterial(material)} />
@@ -261,9 +277,14 @@ export default function ContentScreen() {
           ))
         )}
       </ScrollView>
+      {picking ? (
+        <View style={{ position: 'absolute', left: 16, right: 16, bottom: 90 }}>
+          <PremiumButton title={picked.length ? `REPOST ${picked.length} TO THIS YEAR` : 'TICK MATERIALS TO REPOST'} onPress={repostPicked} loading={reposting} />
+        </View>
+      ) : null}
 
       {user?.role === 'teacher' && (
-        <Modal visible={showModal} transparent animationType="slide">
+        <Modal visible={showModal} transparent animationType="slide" onRequestClose={() => setShowModal(false)}>
           <View style={styles.modalOverlay}>
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
               <View style={styles.modalHeader}>
@@ -271,6 +292,19 @@ export default function ContentScreen() {
                 <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setShowModal(false)} />
               </View>
 
+              {!editingMaterial ? (
+                <>
+                  <Text style={[styles.fieldLabel, { color: colors.fdd }]}>BATCH</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                    {batches.filter((b: any) => b.isActive !== false).map((b: any) => (
+                      <TouchableOpacity key={b._id} accessibilityRole="button" accessibilityState={{ selected: formBatch === b._id }} onPress={() => setFormBatch(b._id)}
+                        style={[styles.batchPill, { minHeight: 44, justifyContent: 'center', backgroundColor: colors.bgc, borderColor: colors.b }, formBatch === b._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
+                        <Text style={[styles.batchPillText, { color: colors.fdd }, formBatch === b._id && { color: '#fff' }]}>{b.name}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </>
+              ) : null}
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>SUBJECT / TOPIC</Text>
               <GlassInput value={subject} onChangeText={setSubject} placeholder="e.g. Physics Notes Ch-3" />
 

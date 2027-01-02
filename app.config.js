@@ -24,19 +24,23 @@ module.exports = {
         monochromeImage: './assets/images/android-icon-monochrome.png',
       },
       predictiveBackGestureEnabled: false,
+      allowBackup: false,
+      permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
     },
     web: { output: 'static', favicon: './assets/images/favicon.png' },
     plugins: [
       'expo-router',
+      ['expo-notifications', { color: (brand.colors && brand.colors.light && brand.colors.light.p) || '#7c3aed' }],
       [
         'expo-splash-screen',
         {
           backgroundColor: (brand.splash && brand.splash.light) || '#F5F1FC',
-          android: { image: './assets/images/splash-icon.png', imageWidth: 200 },
+          android: { image: './assets/images/splash-blank.png', imageWidth: 200 },
           dark: { backgroundColor: (brand.splash && brand.splash.dark) || '#05050a' },
         },
       ],
       'expo-sharing',
+      './plugins/withReleaseSigning.js',
     ],
     experiments: { typedRoutes: true, reactCompiler: true },
     extra: {

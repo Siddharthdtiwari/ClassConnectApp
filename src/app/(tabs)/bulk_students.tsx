@@ -62,12 +62,10 @@ export default function BulkStudents() {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 150 + tabH }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Tap onPress={() => router.back()} label="Go back" style={{ width: 44, height: 44, marginLeft: 8, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-back" size={22} color={colors.fg} /></Tap>
-          <View style={{ flex: 1 }}><ScreenHeader eyebrow="Add many at once" title="Bulk Students" /></View>
-        </View>
+        <ScreenHeader eyebrow="Add many at once" title="Bulk Students" />
         <Text style={[styles.lbl, { color: colors.fdd }]}>BATCH</Text>
         <View style={styles.pills}>
+          {batches.length === 0 ? <Text style={{ color: colors.fdd, fontFamily: 'Inter_500Medium', fontSize: 13 }}>No active batches yet. Create a batch first.</Text> : null}
           {batches.map((b) => (
             <Tap key={b._id} onPress={() => setBatchId(b._id)} label={`Batch ${b.name}`} style={[styles.pill, { borderColor: batchId === b._id ? colors.p : colors.b, backgroundColor: batchId === b._id ? colors.p : 'transparent' }]}>
               <Text style={{ fontFamily: 'Inter_600SemiBold', fontSize: 12, color: batchId === b._id ? '#fff' : colors.fd }}>{b.name}</Text>

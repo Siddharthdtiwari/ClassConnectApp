@@ -9,9 +9,11 @@ import { WebView } from 'react-native-webview';
 import GlassCard from '../../components/GlassCard';
 import PremiumButton from '../../components/PremiumButton';
 import GlassInput from '../../components/GlassInput';
+import DateField from '../../components/DateField';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
 import { ScreenHeader, IconButton, RowIcon } from '../../components/ui';
+import { useStaffRole } from '../../hooks/useStaffRole';
 import { swrGet } from '../../api/cache';
 import { sortItems, SortMode } from '../../utils/sort';
 import { SortChips } from '../../components/ui';
@@ -22,14 +24,44 @@ import { notify } from '../../utils/notify';
 import { Modal } from '../../components/KModal';
 import { deleteWithUndo } from '../../utils/deleteUndo';
 import { useLocalSearchParams } from 'expo-router';
+import { sortStudentsByBatchAndId } from '../../utils/sortStudents';
 
 export default function TestsScreen() {
   const { user } = useAuth();
+  const staffRole = useStaffRole();
+  // Pick several tests and delete them together (owner/admin, like the website), and email a test's marks to students
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [mailing, setMailing] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   // Add/Edit Test Form
+  // Question-paper lock (students cannot open the paper before the chosen time; marks stay visible).
+  const [lockTest, setLockTest] = useState<any>(null);
+  const [lockDate, setLockDate] = useState('');
+  const [lockTime, setLockTime] = useState('10:00');
+  const [lockBusy, setLockBusy] = useState(false);
+  const istDate = (d: any) => new Date(new Date(d).getTime() + 19800000).toISOString().slice(0, 10);
+  const istTime = (d: any) => new Date(new Date(d).getTime() + 19800000).toISOString().slice(11, 16);
+  const isLockedNow = (t: any) => !!t?.paperUnlockAt && new Date(t.paperUnlockAt).getTime() > Date.now();
+  const lockText = (d: any) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+  const openLock = (t: any) => { setLockTest(t); setLockDate(isLockedNow(t) ? istDate(t.paperUnlockAt) : (t.testDate ? istDate(t.testDate) : '')); setLockTime(isLockedNow(t) ? istTime(t.paperUnlockAt) : '10:00'); };
+  const saveLock = async (unlock: boolean) => {
+    if (!unlock && (!/^\d{4}-\d{2}-\d{2}$/.test(lockDate) || !/^\d{1,2}:\d{2}$/.test(lockTime))) { notify('Check the time', 'Enter the date as YYYY-MM-DD and the time as HH:MM, for example 10:00.'); return; }
+    setLockBusy(true);
+    try {
+      const hhmm = lockTime.length === 4 ? '0' + lockTime : lockTime;
+      const unlockAt = unlock ? null : new Date(`${lockDate}T${hhmm}:00+05:30`).toISOString();
+      const r = await client.post(`/teacher/tests/${lockTest._id}/lock`, { unlockAt });
+      notify('Done', r.data?.message || (unlock ? 'Paper unlocked' : 'Paper locked'));
+      setLockTest(null); fetchData();
+    } catch (err: any) {
+      notify('Could not change the lock', err.response?.data?.message || 'Please try again.');
+    } finally { setLockBusy(false); }
+  };
+
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingId, setEditingId] = useState('');
@@ -54,7 +86,7 @@ export default function TestsScreen() {
   // Teacher State
   const [showScoreModal, setShowScoreModal] = useState(false);
   const [batches, setBatches] = useState<any[]>([]);
-  const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
+  const [selectedBatch, setSelectedBatch] = useState<string | null>('ALL');
   const [selectedTest, setSelectedTest] = useState<any>(null);
   const [scoreData, setScoreData] = useState<{ students: any[], scores: any[], test: any } | null>(null);
   const [studentScores, setStudentScores] = useState<Record<string, string>>({});
@@ -70,7 +102,6 @@ export default function TestsScreen() {
       if (user?.role === 'teacher') {
         await swrGet('/teacher/batches', (b: any) => {
         setBatches(b.batches || []);
-        if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
       }, 30000);
       }
     } catch (err) {
@@ -123,6 +154,33 @@ export default function TestsScreen() {
     }
   };
 
+  const bulkDelete = () => {
+    if (!picked.length) return;
+    const n = picked.length;
+    notify(`Delete ${n} test${n === 1 ? '' : 's'}?`, `Every mark entered for ${n === 1 ? 'it' : 'them'} is deleted too, and ranking points are recalculated. This cannot be undone.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: `Delete ${n}`, style: 'destructive', onPress: async () => {
+        try {
+          await client.post('/staff/tests/bulk-delete', { ids: picked });
+          setPicking(false); setPicked([]); setRefreshing(true); fetchData();
+          notify('Deleted', `${n} test${n === 1 ? '' : 's'} deleted.`);
+        } catch (e: any) { notify('Could not delete', e?.response?.data?.message || e?.message || 'Something went wrong.'); }
+      } },
+    ]);
+  };
+  const emailMarks = (test: any) => notify(
+    `Email marks for ${test.testName || test.subject}?`,
+    'Students with a saved email get their mark by email. Anyone who already has their latest mark is skipped. Emails cannot be taken back.',
+    [{ text: 'Cancel', style: 'cancel' }, { text: 'Send emails', onPress: async () => {
+      setMailing(test._id);
+      try {
+        const res = await client.post('/staff/scores/notify', { testId: test._id }, { timeout: 60000 });
+        notify('Emails sent', res.data?.message || 'Done.');
+      } catch (e: any) { notify('Could not send', e?.response?.data?.message || e?.message || 'Something went wrong.'); }
+      finally { setMailing(null); }
+    } }]
+  );
+
   const handleDeleteTest = (testId: string) => {
     const t = (data?.tests || []).find((x: any) => x._id === testId);
     const prev = data;
@@ -167,12 +225,13 @@ export default function TestsScreen() {
     setIsEditing(true);
     setEditingId(test._id);
     setSubject(test.subject);
-    setTestDate(new Date(test.testDate).toISOString().split('T')[0]);
+    setTestDate(istDate(test.testDate));
     setTotalMarks(test.totalMarks.toString());
     setShowModal(true);
   };
 
   const openAddModal = () => {
+    if (selectedBatch === 'ALL') { notify('Pick a batch', 'Choose a batch above first, then add the test.'); return; }
     setIsEditing(false);
     setEditingId('');
     setSubject('');
@@ -195,12 +254,13 @@ export default function TestsScreen() {
       
       const initialScores: Record<string, string> = {};
       res.data.scores.forEach((s: any) => {
-        initialScores[s.studentId] = String(s.marksObtained);
+        const v = s.score ?? s.marksObtained;
+        initialScores[s.studentId] = v === null || v === undefined ? '' : String(v); // blank means absent (AB), as on the website
       });
       setStudentScores(initialScores);
     } catch (err) {
       console.error('Failed to load scores', err);
-      notify('Error', 'Failed to load student list');
+      notify('Could not open', (err as any)?.response?.data?.error || 'Failed to load the student list.');
       setShowScoreModal(false);
     }
   };
@@ -208,9 +268,15 @@ export default function TestsScreen() {
   const saveScores = async () => {
     if (!selectedTest) return;
     
-    const scoresArray = Object.entries(studentScores)
-      .filter(([_, marks]) => marks !== '')
-      .map(([studentId, marks]) => ({ studentId, marksObtained: Number(marks) }));
+    const max = Number(selectedTest.totalMarks) || 0;
+    const entered = Object.values(studentScores).map((v) => String(v ?? '').trim().replace(',', '.')).filter(Boolean); // some keyboards type a comma for the decimal point
+    const bad = entered.find((v) => !/^\d+(\.\d+)?$/.test(v) || (max && Number(v) > max));
+    if (bad !== undefined) { notify('Check the marks', `"${bad}" is not a valid mark. Marks are numbers from 0 to ${max}. Leave a box blank for absent.`); return; }
+    // Everyone in the list is sent: a blank box is saved as absent, the same as the website.
+    const scoresArray = (scoreData?.students || []).map((st: any) => {
+      const v = String(studentScores[st.studentId] ?? '').trim().replace(',', '.');
+      return { studentId: st.studentId, score: v === '' ? null : Number(v) };
+    });
 
     setSaving(true);
     try {
@@ -248,8 +314,10 @@ export default function TestsScreen() {
 
     // Summary stats
     const totalTests = activeTests.length;
-    const avgPercent = totalTests > 0
-      ? activeTests.reduce((sum: number, t: any) => sum + ((Number(t.score) / (Number(t.total) || 100)) * 100), 0) / totalTests
+    const isAbs = (t: any) => t.score === null || t.score === undefined || t.score === '';
+    const taken = activeTests.filter((t: any) => !isAbs(t));
+    const avgPercent = taken.length > 0
+      ? taken.reduce((sum: number, t: any) => sum + ((Number(t.score) / (Number(t.total) || 100)) * 100), 0) / taken.length
       : 0;
     const subjectsCount = activeSubject === 'overall' ? subjects.length : 1;
 
@@ -305,11 +373,11 @@ export default function TestsScreen() {
           </GlassCard>
           <GlassCard style={[styles.summaryBox, { borderColor: 'rgba(16,185,129,0.20)' }]}>
             <Text style={[styles.summaryLabel, { color: '#10b981' }]}>AVG SCORE</Text>
-            <Text style={[styles.summaryValue, { color: getBarColor(avgPercent) }]}>{avgPercent.toFixed(1)}%</Text>
+            <Text style={[styles.summaryValue, { color: getBarColor(avgPercent) }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{avgPercent.toFixed(1)}%</Text>
           </GlassCard>
           <GlassCard style={[styles.summaryBox, { borderColor: 'rgba(59,130,246,0.20)' }]}>
             <Text style={[styles.summaryLabel, { color: '#3b82f6' }]}>SUBJECTS</Text>
-            <Text style={[styles.summaryValue, { color: colors.fg }]}>{subjectsCount}</Text>
+            <Text style={[styles.summaryValue, { color: colors.fg }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{subjectsCount}</Text>
           </GlassCard>
         </View>
 
@@ -329,9 +397,10 @@ export default function TestsScreen() {
             </Text>
             {activeTests.map((score: any, idx: number) => {
               const total = Number(score.total) || 100;
+              const absent = score.score === null || score.score === undefined || score.score === '';
               const sc = Number(score.score) || 0;
-              const pct = (sc / total) * 100;
-              const grade = getGrade(pct);
+              const pct = absent ? 0 : (sc / total) * 100;
+              const grade = absent ? { label: 'AB', color: '#ef4444' } : getGrade(pct);
               const barColor = getBarColor(pct);
 
               return (
@@ -353,6 +422,11 @@ export default function TestsScreen() {
                             <Ionicons name="document-text-outline" size={12} color={colors.pt} /><Text style={[styles.subjectTagText, { color: colors.pt }]}>Paper</Text>
                           </TouchableOpacity>
                         ) : null}
+                        {score.locked && score.unlocksAt ? (
+                          <View style={[styles.subjectTag, { borderColor: colors.b, backgroundColor: colors.bg2, flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                            <Ionicons name="lock-closed-outline" size={12} color={colors.fdd} /><Text style={[styles.subjectTagText, { color: colors.fdd }]}>Paper opens {lockText(score.unlocksAt)}</Text>
+                          </View>
+                        ) : null}
                         {score.topic && score.topic !== 'No topic' && (
                           <Text style={[styles.topicText, { color: colors.fd }]}>TOPIC: <Text style={{ fontFamily: 'Inter_600SemiBold', color: colors.fg }}>{score.topic}</Text></Text>
                         )}
@@ -360,8 +434,8 @@ export default function TestsScreen() {
                     </View>
                     {/* Score */}
                     <View style={{ alignItems: 'flex-end', marginLeft: 8 }}>
-                      <Text style={[styles.scoreValue, { color: colors.fg }]}>{sc}<Text style={[styles.scoreTotal, { color: colors.fdd }]}>/ {total}</Text></Text>
-                      <Text style={[styles.scorePct, { color: barColor }]}>{pct.toFixed(1)}%</Text>
+                      <Text style={[styles.scoreValue, { color: colors.fg }]}>{absent ? 'Absent' : sc}{absent ? null : <Text style={[styles.scoreTotal, { color: colors.fdd }]}>/ {total}</Text>}</Text>
+                      {absent ? null : <Text style={[styles.scorePct, { color: barColor }]}>{pct.toFixed(1)}%</Text>}
                     </View>
                   </View>
                   {/* Progress Bar */}
@@ -379,9 +453,13 @@ export default function TestsScreen() {
   }
 
   const allTests = data?.tests || [];
-  const tests = sortItems(selectedBatch
+  const tests = sortItems(selectedBatch && selectedBatch !== 'ALL'
     ? allTests.filter((t: any) => (typeof t.batch === 'object' ? t.batch._id === selectedBatch : t.batch === selectedBatch))
-    : allTests, sortMode === 'score' ? 'name' : sortMode, { name: (t: any) => t.testName || t.subject || '', date: (t: any) => t.testDate });
+    : allTests, sortMode === 'score' ? 'name' : sortMode, { name: (t: any) => t.testName || t.subject || '', date: (t: any) => t.testDate, tie: (x: any, y: any) => sortStudentsByBatchAndId({ batch: batches.find((b: any) => b._id === (typeof x.batch === 'object' ? x.batch?._id : x.batch))?.name }, { batch: batches.find((b: any) => b._id === (typeof y.batch === 'object' ? y.batch?._id : y.batch))?.name }) });
+
+  // All-batches view: tests grouped under a heading per batch, in class order (Pre Primary, 1st ... 10th). The chosen sort still applies inside each batch.
+  const batchNameOfTest = (t: any) => (typeof t.batch === 'object' ? t.batch?.name : batches.find((b: any) => b._id === t.batch)?.name) || '';
+  const shown = selectedBatch === 'ALL' ? [...tests].sort((x: any, y: any) => sortStudentsByBatchAndId({ batch: batchNameOfTest(x) }, { batch: batchNameOfTest(y) })) : tests;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
@@ -390,12 +468,19 @@ export default function TestsScreen() {
           eyebrow="Create tests and enter scores"
           title="Tests"
           right={<View style={{ flexDirection: 'row', gap: 8 }}>
+            {staffRole.isManager ? <IconButton name={picking ? 'close' : 'checkbox-outline'} label={picking ? 'Stop selecting' : 'Select tests to delete'} onPress={() => { setPicking(!picking); setPicked([]); }} /> : null}
             <IconButton name="hardware-chip-outline" label="Generate a paper with AI" onPress={() => setShowAiModal(true)} />
             <IconButton name="add" label="Add a test" onPress={openAddModal} />
           </View>}
         />
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
+          <TouchableOpacity accessibilityRole="button"
+            onPress={() => setSelectedBatch('ALL')}
+            style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === 'ALL' && { backgroundColor: colors.pm, borderColor: colors.pm }]}
+          >
+            <Text style={[styles.batchPillText, { color: colors.fdd }, selectedBatch === 'ALL' && { color: '#fff' }]}>All batches</Text>
+          </TouchableOpacity>
           {batches.map((batch) => (
             <TouchableOpacity accessibilityRole="button"
               key={batch._id}
@@ -412,35 +497,52 @@ export default function TestsScreen() {
         <SortChips value={sortMode === 'score' ? 'name' : sortMode} onChange={setSortMode} options={[{ key: 'name', label: 'Name' }, { key: 'number', label: 'Number' }, { key: 'newest', label: 'Newest' }, { key: 'oldest', label: 'Oldest' }]} />
 
         {tests.length === 0 ? (
-          <Text style={[styles.emptyText, { color: colors.fdd }]}>No tests found for this batch.</Text>
+          <Text style={[styles.emptyText, { color: colors.fdd }]}>No tests found.</Text>
         ) : (
-          tests.map((test: any, index: number) => (
-            <GlassCard key={index} style={[styles.scoreCard, { marginHorizontal: 16 }]}>
+          shown.map((test: any, index: number) => (
+            <React.Fragment key={index}>
+            {selectedBatch === 'ALL' && (index === 0 || batchNameOfTest(shown[index - 1]) !== batchNameOfTest(test)) ? (
+              <Text style={{ fontFamily: 'SpaceMono_700Bold', fontSize: 12, letterSpacing: 1.5, color: colors.pt, marginHorizontal: 20, marginTop: index === 0 ? 0 : 14, marginBottom: 8 }}>{String(batchNameOfTest(test) || 'NO BATCH').toUpperCase()}</Text>
+            ) : null}
+            <GlassCard style={[styles.scoreCard, { marginHorizontal: 16 }]}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.testName, { color: colors.fg }]} numberOfLines={2}>{test.testName || test.subject}</Text>
-                <Text style={[styles.testTopic, { color: colors.fdd }]}>{[test.testName ? test.subject : '', new Date(test.testDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })].filter(Boolean).join('  ·  ')}</Text>
+                <Text style={[styles.testTopic, { color: colors.fdd }]}>{[test.testName ? test.subject : '', selectedBatch === 'ALL' ? (batches.find((b: any) => b._id === (typeof test.batch === 'object' ? test.batch?._id : test.batch))?.name || '') : '', new Date(test.testDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })].filter(Boolean).join('  ·  ')}</Text>
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 12, rowGap: 6 }}>
                 <View style={[styles.marksBadge, { backgroundColor: isDark ? 'rgba(124,58,237,0.1)' : '#EDE8F5' }]}>
-                  <Text style={[styles.marksText, { color: colors.p }]}>{test.totalMarks}m</Text>
+                  <Text style={[styles.marksText, { color: colors.p }]}>{test.totalMarks} marks</Text>
                 </View>
                 <TouchableOpacity accessibilityRole="button" onPress={() => openScoreModal(test)} style={[styles.enterScoreBtn, { backgroundColor: colors.pm }]}>
                   <Text style={styles.enterScoreBtnText}>SCORES</Text>
                 </TouchableOpacity>
                 {test.hasPaper && (
-                  <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}/public/test/${test._id}/${test.sig}`, test.testName || test.subject)} accessibilityLabel="View question paper">
+                  <TouchableOpacity accessibilityRole="button" onPress={() => openDoc(`${WEB_URL}/public/test/${test._id}/${test.sig}?s=${test.staffSig || ''}`, test.testName || test.subject)} accessibilityLabel="View question paper">
                     <Ionicons name="document-text" size={20} color={colors.p} />
                   </TouchableOpacity>
                 )}
+                <RowIcon name={isLockedNow(test) ? 'lock-closed' : 'lock-open-outline'} size={20} color={isLockedNow(test) ? colors.rt : colors.fdd} label={isLockedNow(test) ? `Paper locked until ${lockText(test.paperUnlockAt)}. Change or unlock` : 'Lock the question paper until a set time'} onPress={() => openLock(test)} />
+                {picking ? (
+                  <RowIcon name={picked.includes(test._id) ? 'checkbox' : 'square-outline'} size={26} color={picked.includes(test._id) ? colors.pm : colors.fdd} label={`${picked.includes(test._id) ? 'Untick' : 'Tick'} ${test.testName || test.subject}`} onPress={() => setPicked(picked.includes(test._id) ? picked.filter((x) => x !== test._id) : [...picked, test._id])} />
+                ) : (<>
+                <RowIcon name="mail-outline" size={20} color={mailing === test._id ? colors.pm : colors.fdd} label="Email marks to students" onPress={() => { if (!mailing) emailMarks(test); }} />
                 <RowIcon name="pencil" size={20} color={colors.fdd} label="Edit" onPress={() => openEditModal(test)} />
                 <RowIcon name="trash" size={20} color={colors.rt} label="Delete" onPress={() => handleDeleteTest(test._id)} />
+                </>)}
               </View>
             </GlassCard>
+            </React.Fragment>
           ))
         )}
       </ScrollView>
 
-      <Modal visible={showModal} transparent animationType="slide">
+      {picking ? (
+        <View style={{ position: 'absolute', left: 16, right: 16, bottom: 90, flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}><PremiumButton title={picked.length ? `DELETE ${picked.length} TEST${picked.length === 1 ? '' : 'S'}` : 'TICK TESTS TO DELETE'} onPress={bulkDelete} /></View>
+        </View>
+      ) : null}
+
+      <Modal visible={showModal} transparent animationType="slide" onRequestClose={() => setShowModal(false)}>
         <View style={styles.modalOverlay}>
           <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }} keyboardShouldPersistTaps="handled">
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
@@ -452,8 +554,8 @@ export default function TestsScreen() {
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>SUBJECT</Text>
               <GlassInput value={subject} onChangeText={setSubject} placeholder="e.g. Mathematics" />
 
-              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>TEST DATE (YYYY-MM-DD)</Text>
-              <GlassInput value={testDate} onChangeText={setTestDate} placeholder="e.g. 2026-10-15" />
+              <Text style={[styles.fieldLabel, { color: colors.fdd }]}>TEST DATE</Text>
+              <DateField label="Test date" value={testDate} onChange={setTestDate} placeholder="Pick the test date" />
 
               <Text style={[styles.fieldLabel, { color: colors.fdd }]}>TOTAL MARKS</Text>
               <GlassInput value={totalMarks} onChangeText={setTotalMarks} keyboardType="number-pad" placeholder="e.g. 50" />
@@ -482,7 +584,7 @@ export default function TestsScreen() {
       </Modal>
 
       {/* AI Generate Modal */}
-      <Modal visible={showAiModal} transparent animationType="slide">
+      <Modal visible={showAiModal} transparent animationType="slide" onRequestClose={() => setShowAiModal(false)}>
         <View style={styles.modalOverlay}>
           <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }} keyboardShouldPersistTaps="handled">
             <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
@@ -533,7 +635,40 @@ export default function TestsScreen() {
       </Modal>
 
       {/* Scores Modal */}
-      <Modal visible={showScoreModal} transparent animationType="slide">
+      <Modal visible={!!lockTest} transparent animationType="slide" onRequestClose={() => setLockTest(null)}>
+        <View style={styles.modalOverlay}>
+          <GlassCard style={styles.modalContent} intensity={isDark ? 50 : 30}>
+<ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.fg }]}>{isLockedNow(lockTest) ? 'Paper is locked' : 'Lock question paper'}</Text>
+              <RowIcon name="close" size={24} color={colors.fdd} label="Close" onPress={() => setLockTest(null)} />
+            </View>
+            <Text style={{ fontFamily: 'Inter_400Regular', fontSize: 13, lineHeight: 19, color: colors.fdd, marginBottom: 12 }}>{lockTest?.testName} ({lockTest?.subject}). Students cannot open the paper until this time. They can still see their marks.</Text>
+            <Text style={[styles.fieldLabel, { color: colors.fdd }]}>OPENS ON</Text>
+            <DateField label="Opens on" value={lockDate} onChange={setLockDate} placeholder="Pick the date" />
+            <Text style={[styles.fieldLabel, { color: colors.fdd }]}>OPENS AT (24-HOUR, INDIA TIME)</Text>
+            <GlassInput value={lockTime} onChangeText={setLockTime} placeholder="e.g. 10:00" />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {['08:00', '09:00', '10:00', '11:00', '12:00', '14:00', '16:00'].map((tm) => (
+                <TouchableOpacity key={tm} accessibilityRole="button" onPress={() => setLockTime(tm)} style={{ minHeight: 44, minWidth: 64, alignItems: 'center', justifyContent: 'center', borderRadius: 22, borderWidth: 1, borderColor: lockTime === tm ? colors.pm : colors.b, backgroundColor: lockTime === tm ? colors.pm : colors.bgc }}>
+                  <Text style={{ fontFamily: 'Inter_600SemiBold', fontSize: 13, color: lockTime === tm ? '#fff' : colors.fg }}>{tm}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <View style={{ marginTop: 18 }}>
+              <PremiumButton title={isLockedNow(lockTest) ? 'CHANGE TIME' : 'LOCK PAPER'} onPress={() => saveLock(false)} loading={lockBusy} />
+            </View>
+            {isLockedNow(lockTest) ? (
+              <TouchableOpacity accessibilityRole="button" onPress={() => saveLock(true)} style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 6 }}>
+                <Text style={{ fontFamily: 'Inter_600SemiBold', fontSize: 14, color: colors.pt }}>Unlock now</Text>
+              </TouchableOpacity>
+            ) : null}
+          </ScrollView>
+</GlassCard>
+        </View>
+      </Modal>
+
+      <Modal visible={showScoreModal} transparent animationType="slide" onRequestClose={() => setShowScoreModal(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.modalOverlay}>
             <GlassCard style={[styles.modalContent, { maxHeight: '90%' }]} intensity={isDark ? 50 : 30}>
@@ -561,8 +696,8 @@ export default function TestsScreen() {
                         style={[styles.scoreInput, { backgroundColor: colors.bgc, borderColor: colors.b, color: colors.pm }]}
                         value={studentScores[student.studentId] || ''}
                         onChangeText={(val) => setStudentScores(prev => ({ ...prev, [student.studentId]: val }))}
-                        keyboardType="number-pad"
-                        placeholder="--"
+                        keyboardType="decimal-pad"
+                        placeholder="AB"
                         placeholderTextColor={colors.fdd}
                       />
                       <Text style={[styles.maxMarksText, { color: colors.fdd }]}>/ {selectedTest?.totalMarks}</Text>
@@ -582,7 +717,7 @@ export default function TestsScreen() {
       </Modal>
 
       {/* AI Paper Viewer Modal */}
-      <Modal visible={showPaperViewer} animationType="slide" presentationStyle="pageSheet">
+      <Modal visible={showPaperViewer} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowPaperViewer(false)}>
         <View style={[styles.viewerContainer, { backgroundColor: isDark ? colors.bg2 : '#F5F1FC' }]}>
           <View style={[styles.viewerHeader, { backgroundColor: colors.bg2, borderBottomColor: colors.bd }]}>
             <Text style={[styles.viewerTitle, { color: colors.fg }]}>AI Generated Paper</Text>
@@ -596,7 +731,8 @@ export default function TestsScreen() {
             </ScrollView>
           ) : (
             <WebView
-              originWhitelist={['*']}
+              originWhitelist={['about:blank']}
+              javaScriptEnabled={false}
               source={{ html: `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:16px;background:#fff">${generatedPaper}</body></html>` }}
               style={{ flex: 1 }}
             />

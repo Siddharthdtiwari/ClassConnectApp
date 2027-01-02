@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, TextInput, StyleSheet, ScrollView, Image, Keyboard, Platform, Pressable, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { useAuth } from '../context/AuthContext';
 import client from '../api/client';
@@ -8,7 +9,6 @@ import PremiumButton from '../components/PremiumButton';
 import GlassInput from '../components/GlassInput';
 import { Tap } from '../components/ui';
 import { useTheme } from '../context/ThemeContext';
-import { BRAND } from '../brand';
 
 export default function LoginScreen() {
   const [role, setRole] = useState<'student' | 'teacher'>('student');
@@ -18,7 +18,8 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [kb, setKb] = useState(0);
-  const { login } = useAuth();
+  const { login, adding, cancelAdding } = useAuth();
+  const router = useRouter();
   const { colors, isDark } = useTheme();
   const { width } = useWindowDimensions();
   const scroller = useRef<ScrollView>(null);
@@ -72,12 +73,12 @@ export default function LoginScreen() {
     >
       {/* Centered logo */}
       <Animated.View style={[styles.logoWrap, logoStyle]}>
-        <Image source={require('../../assets/images/logo.png')} style={{ width: logoW, height: logoW * (234 / 288) }} resizeMode="contain" accessibilityLabel={BRAND.appName} />
+        <Image source={require('../../assets/images/logo.png')} style={{ width: logoW, height: logoW * (234 / 288) }} resizeMode="contain" accessibilityLabel="Tuition Hub" />
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(420)} style={{ alignItems: 'center', marginBottom: 22 }}>
-        <Text style={[styles.title, { color: colors.fg }]}>Sign <Text style={{ color: colors.pt }}>in</Text></Text>
-        <Text style={[styles.sub, { color: colors.fdd }]}>Student and faculty portal</Text>
+        <Text style={[styles.title, { color: colors.fg }]}>{adding ? 'Add ' : 'Sign '}<Text style={{ color: colors.pt }}>{adding ? 'account' : 'in'}</Text></Text>
+        <Text style={[styles.sub, { color: colors.fdd }]}>{adding ? 'Sign in with the other child’s ID' : 'Student and faculty portal'}</Text>
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(420).delay(90)} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.b }]}>
@@ -140,6 +141,11 @@ export default function LoginScreen() {
         <Text style={[styles.hint, { color: colors.fdd }]}>Forgot your password? Ask your centre to reset it.</Text>
       </Animated.View>
 
+      {adding ? (
+        <Tap onPress={() => { cancelAdding(); router.replace('/(tabs)/more'); }} label="Cancel and go back" style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 12 }}>
+          <Text style={{ fontFamily: 'Inter_600SemiBold', fontSize: 14, color: colors.pt }}>Cancel</Text>
+        </Tap>
+      ) : null}
       <Text style={[styles.foot, { color: colors.fdd }]}>Powered by ClassConnect</Text>
     </ScrollView>
   );

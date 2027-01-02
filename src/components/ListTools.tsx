@@ -30,7 +30,7 @@ export function useListView<T>(items: T[], get: { text: (t: T) => string; name: 
       <View style={[styles.box, { backgroundColor: colors.card, borderColor: colors.b }]}>
         <Ionicons name="search" size={16} color={colors.fdd} />
         <TextInput value={q} onChangeText={setQ} placeholder={placeholder} placeholderTextColor={colors.fdd} style={[styles.input, { color: colors.fg }]} returnKeyType="search" autoCorrect={false} accessibilityLabel={placeholder} />
-        {q ? <Tap onPress={() => setQ('')} label="Clear search" style={{ padding: 8 }}><Ionicons name="close-circle" size={18} color={colors.fdd} /></Tap> : null}
+        {q ? <Tap onPress={() => setQ('')} label="Clear search" style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', marginRight: -8 }}><Ionicons name="close-circle" size={18} color={colors.fdd} /></Tap> : null}
       </View>
       {modes.length > 1 && <SortChips value={mode} onChange={setMode} options={modes.map((m) => SORTS[m])} />}
     </View>
@@ -39,7 +39,7 @@ export function useListView<T>(items: T[], get: { text: (t: T) => string; name: 
     <View style={{ alignItems: 'center', padding: 32 }}>
       <Ionicons name="search-outline" size={40} color={colors.fdd} />
       <Text style={{ color: colors.fd, fontFamily: 'Inter_600SemiBold', marginTop: 8, textAlign: 'center' }}>{`No results for "${q.trim()}"`}</Text>
-      <Tap onPress={() => setQ('')} label="Clear search" style={{ marginTop: 8, padding: 8 }}><Text style={{ color: colors.p, fontFamily: 'Inter_600SemiBold' }}>Clear search</Text></Tap>
+      <Tap onPress={() => setQ('')} label="Clear search" style={{ marginTop: 8, minHeight: 44, paddingHorizontal: 16, justifyContent: 'center' }}><Text style={{ color: colors.p, fontFamily: 'Inter_600SemiBold' }}>Clear search</Text></Tap>
     </View>
   ) : null;
   return { rows, tools, none, query: q };

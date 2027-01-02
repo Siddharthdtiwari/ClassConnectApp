@@ -1,18 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl, TouchableOpacity, TextInput, Alert, Image, Linking } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
-import client from '../../api/client';
+import { useLocalSearchParams } from 'expo-router';
+import client, { WEB_URL } from '../../api/client';
+import { openDoc } from '../../utils/docs';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { downloadPdf } from '../../utils/pdfDownload';
 import Papa from 'papaparse';
 import GlassCard from '../../components/GlassCard';
 import GlassInput from '../../components/GlassInput';
 import PremiumButton from '../../components/PremiumButton';
 import { useTheme } from '../../context/ThemeContext';
 import { openSafeUrl } from '../../utils/safeLinking';
-import { ScreenHeader, IconButton, HeaderButton, ScreenSkeleton, RowIcon, ActionRow } from '../../components/ui';
+import { ScreenHeader, IconButton, HeaderButton, ScreenSkeleton, RowIcon, ActionRow, Avatar } from '../../components/ui';
 import { swrGet } from '../../api/cache';
 import { notify } from '../../utils/notify';
 import { Modal } from '../../components/KModal';
@@ -20,14 +23,13 @@ import { deleteWithUndo } from '../../utils/deleteUndo';
 import { useListView } from '../../components/ListTools';
 import { FormSheet, FormSection, FieldLabel } from '../../components/FormSheet';
 import { useRouter } from 'expo-router';
-import { webLoginUrl } from '../../brand';
 
 export default function StudentsScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const [data, setData] = useState<any>(null);
   const [batches, setBatches] = useState<any[]>([]);
-  const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
+  const [selectedBatch, setSelectedBatch] = useState<string | null>('ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -46,7 +48,33 @@ export default function StudentsScreen() {
   const [password, setPassword] = useState('');
   const [mobileNo, setMobileNo] = useState('');
   const [monthlyFee, setMonthlyFee] = useState('');
+  const [formBatch, setFormBatch] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Report-card remark (two short lines the parent sees on the report card): draft with the website's helper, edit, save
+  const [remarkOpen, setRemarkOpen] = useState(false);
+  const [remark, setRemark] = useState('');
+  const [remarkBusy, setRemarkBusy] = useState(false);
+  const [remarkNote, setRemarkNote] = useState('');
+  const draftRemark = async () => {
+    setRemarkBusy(true); setRemarkNote('');
+    try {
+      const res = await client.post(`/staff/students/${selectedProfile.student._id}/remark/draft`);
+      setRemark(String(res.data?.remark || '').slice(0, 320));
+      setRemarkNote(res.data?.source === 'ai' ? 'Drafted from marks and attendance. Edit it, then save.' : 'Drafted from marks and attendance (simple rules). Edit it, then save.');
+    } catch (e: any) { notify('Could not draft', e?.response?.data?.message || 'Try again in a moment.'); }
+    finally { setRemarkBusy(false); }
+  };
+  const saveRemark = async () => {
+    setRemarkBusy(true);
+    try {
+      const res = await client.post(`/staff/students/${selectedProfile.student._id}/remark`, { remark: remark.trim() });
+      setSelectedProfile((p: any) => p ? { ...p, student: { ...p.student, reportRemark: res.data?.remark ?? remark.trim() } } : p);
+      setRemarkOpen(false);
+      notify('Saved', remark.trim() ? 'Remark saved. It prints on the report card.' : 'Remark cleared.');
+    } catch (e: any) { notify('Could not save', e?.response?.data?.message || e?.message || 'Something went wrong.'); }
+    finally { setRemarkBusy(false); }
+  };
   const [importing, setImporting] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const { colors, isDark } = useTheme();
@@ -57,7 +85,6 @@ export default function StudentsScreen() {
         swrGet('/teacher/students', (d: any) => { setData(d.students || []); setLoading(false); }),
         swrGet('/teacher/batches', (b: any) => {
           setBatches(b.batches || []);
-          if (b.batches?.length > 0 && !selectedBatch) setSelectedBatch(b.batches[0]._id);
         }, 30000),
       ]);
     } catch (err) {
@@ -66,14 +93,17 @@ export default function StudentsScreen() {
   };
 
   useEffect(() => { fetchStudents(); }, []);
+  // Coming from the home-screen search: open that student's profile straight away.
+  const { open: openId } = useLocalSearchParams<{ open?: string }>();
+  useEffect(() => { if (openId) openProfileModal({ _id: String(openId) }); }, [openId]);
 
   const handleSaveStudent = async () => {
     if (!studentId.trim() || !studentName.trim() || !mobileNo.trim()) {
       notify('Missing details', 'Name, student ID and mobile number are required.');
       return;
     }
-    if (!selectedBatch) {
-      notify('Error', 'Please select a batch first.');
+    if (!isEditing && !formBatch) {
+      notify('Pick a batch', 'Choose which batch this student joins.');
       return;
     }
 
@@ -91,7 +121,7 @@ export default function StudentsScreen() {
         notify('Success', 'Student updated successfully!');
       } else {
         await client.post('/teacher/students', {
-          batchId: selectedBatch,
+          batchId: formBatch,
           studentId,
           studentName,
           email,
@@ -114,8 +144,8 @@ export default function StudentsScreen() {
   };
 
   const handleBulkImport = async () => {
-    if (!selectedBatch) {
-      notify('Error', 'Select the batch to import students into first.');
+    if (!selectedBatch || selectedBatch === 'ALL') {
+      notify('Pick a batch', 'Select the batch to import students into first.');
       return;
     }
     try {
@@ -182,6 +212,7 @@ export default function StudentsScreen() {
   };
 
   const openAddModal = () => {
+    setFormBatch(selectedBatch && selectedBatch !== 'ALL' ? selectedBatch : '');
     setIsEditing(false);
     setEditingId('');
     setStudentId('');
@@ -193,15 +224,10 @@ export default function StudentsScreen() {
     setShowModal(true);
   };
 
-  const downloadDirectoryPDF = () => {
-    notify(
-      'Web Feature Only',
-      'Heavy PDF downloads are optimized for the web dashboard. Redirecting to web...',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Web', onPress: () => openSafeUrl(webLoginUrl) }
-      ]
-    );
+  const downloadDirectoryPDF = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try { await downloadPdf('/teacher/students/directory/pdf', undefined, 'StudentDirectory.pdf'); } finally { setDownloading(false); }
   };
 
   const handleDeleteStudent = (studentIdStr: string) => {
@@ -221,12 +247,22 @@ export default function StudentsScreen() {
   const handleToggleActive = async (student: any) => {
     try {
       const res = await client.post(`/teacher/students/${student._id}/toggle-active`);
-      const nowActive = res.data?.isActive;
+      const nowActive = typeof res.data?.isActive === 'boolean' ? res.data.isActive : !(student.isActive !== false);
       setSelectedProfile((prev: any) => prev ? { ...prev, student: { ...prev.student, isActive: nowActive } } : prev);
       setRefreshing(true);
       fetchStudents();
     } catch (err: any) {
       notify('Error', err.response?.data?.error || 'Failed to toggle active status');
+    }
+  };
+
+  // Opens WhatsApp with a ready message for the parent: fee due, absence this month, or the latest marks.
+  const waMessage = async (student: any, type: 'fee' | 'absent' | 'marks') => {
+    try {
+      const res = await client.get(`/teacher/students/${student._id}/whatsapp`, { params: { type } });
+      if (res.data?.url) await Linking.openURL(res.data.url);
+    } catch (err: any) {
+      notify('Cannot send', err?.response?.data?.error || 'Could not prepare the message. Check your internet and try again.');
     }
   };
 
@@ -238,14 +274,14 @@ export default function StudentsScreen() {
       const res = await client.get(`/teacher/student_profile/${student._id}`);
       setSelectedProfile(res.data);
     } catch (err) {
-      notify('Error', 'Failed to load student profile');
+      notify('Could not open', (err as any)?.response?.data?.error || 'Failed to load the student profile.');
       setShowProfileModal(false);
     } finally {
       setLoadingProfile(false);
     }
   };
 
-  const batchStudents = data ? data.filter((s: any) => typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch) : [];
+  const batchStudents = data ? data.filter((s: any) => selectedBatch === 'ALL' || (typeof s.batch === 'object' ? s.batch._id === selectedBatch : s.batch === selectedBatch)) : [];
   const list = useListView(batchStudents, { text: (s: any) => `${s.studentName} ${s.studentId} ${s.mobileNo || ''} ${s.email || ''}`, name: (s: any) => s.studentName || '', date: (s: any) => s.createdAt }, ['name', 'number', 'newest'], 'Search by name, ID or mobile');
   const students = list.rows;
 
@@ -261,6 +297,12 @@ export default function StudentsScreen() {
 
         {/* Batch Selector */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ paddingHorizontal: 12, marginBottom: 16 }}>
+          <TouchableOpacity accessibilityRole="button"
+            onPress={() => setSelectedBatch('ALL')}
+            style={[styles.batchPill, { backgroundColor: colors.bgc, borderColor: colors.b }, selectedBatch === 'ALL' && { backgroundColor: colors.pm, borderColor: colors.pm }]}
+          >
+            <Text style={[styles.batchPillText, { color: colors.fdd }, selectedBatch === 'ALL' && { color: '#fff' }]}>All batches</Text>
+          </TouchableOpacity>
           {batches.map((batch) => (
             <TouchableOpacity accessibilityRole="button"
               key={batch._id}
@@ -286,20 +328,23 @@ export default function StudentsScreen() {
         ) : (
           students.map((student: any, index: number) => (
             <TouchableOpacity accessibilityRole="button" key={index} activeOpacity={0.7} onPress={() => openProfileModal(student)}>
-              <GlassCard style={styles.card}>
-                <Image 
-                  source={{ uri: student.profilePhoto || `https://ui-avatars.com/api/?name=${encodeURIComponent(student.studentName)}&background=EDE8F5&color=5d3a9b` }} 
-                  style={styles.avatar} 
-                />
+              <GlassCard style={[styles.card, student.isActive === false && { opacity: 0.55 }]}>
+                {student.profilePhoto ? <Image source={{ uri: student.profilePhoto }} style={styles.avatar} /> : <View style={{ marginRight: 14 }}><Avatar label={student.studentName} size={44} /></View>}
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.studentName, { color: colors.fg }]}>{student.studentName}</Text>
-                  <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId} • {student.mobileNo}</Text>
+                  <Text style={[styles.studentId, { color: colors.fdd }]}>{student.studentId} • {student.mobileNo}{selectedBatch === 'ALL' && student.batch?.name ? ` • ${student.batch.name}` : ''}{student.session === 'Morning' || student.session === 'Evening' ? ` • ${student.session}` : ''}</Text>
                 </View>
                 {student.isActive === false && (
                   <View style={styles.inactiveBadge}>
                     <Text style={styles.inactiveBadgeText}>INACTIVE</Text>
                   </View>
                 )}
+                {student.mobileNo ? (
+                  <>
+                    <RowIcon name="call-outline" size={20} color={colors.pt} label={`Call ${student.studentName}`} onPress={() => Linking.openURL(`tel:${student.mobileNo}`).catch(() => {})} />
+                    <RowIcon name="logo-whatsapp" size={20} color="#16a34a" label={`WhatsApp ${student.studentName}`} onPress={() => Linking.openURL(`https://wa.me/91${String(student.mobileNo).replace(/\D/g, '').slice(-10)}`).catch(() => {})} />
+                  </>
+                ) : null}
                 <Ionicons name="pencil" size={18} color={colors.fdd} />
               </GlassCard>
             </TouchableOpacity>
@@ -308,7 +353,7 @@ export default function StudentsScreen() {
       </ScrollView>
 
       {/* Student Profile Dashboard Modal */}
-      <Modal visible={showProfileModal} transparent animationType="slide">
+      <Modal visible={showProfileModal} transparent animationType="slide" onRequestClose={() => setShowProfileModal(false)}>
         <View style={styles.modalOverlay}>
           <GlassCard style={[styles.modalContent, { maxHeight: '95%', height: '90%', padding: 0 }]} intensity={isDark ? 50 : 30}>
             <View style={[styles.modalHeader, { padding: 24, paddingBottom: 16, marginBottom: 0, borderBottomWidth: 1, borderBottomColor: colors.b }]}>
@@ -325,7 +370,7 @@ export default function StudentsScreen() {
               <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
                 {/* Header Card */}
                 <GlassCard style={styles.profileHeaderCard}>
-                  <Image source={{ uri: selectedProfile.student.profilePhoto || `https://ui-avatars.com/api/?name=${encodeURIComponent(selectedProfile.student.studentName)}&background=EDE8F5&color=5d3a9b` }} style={styles.profileAvatar} />
+                  {selectedProfile.student.profilePhoto ? <Image source={{ uri: selectedProfile.student.profilePhoto }} style={styles.profileAvatar} /> : <View style={{ marginBottom: 16 }}><Avatar label={selectedProfile.student.studentName} size={80} /></View>}
                   <Text style={[styles.profileName, { color: colors.fg }]}>{selectedProfile.student.studentName}</Text>
                   <Text style={[styles.profileId, { color: colors.fdd }]}>{selectedProfile.student.studentId} • {selectedProfile.student.batch?.name}</Text>
                   
@@ -334,13 +379,29 @@ export default function StudentsScreen() {
                       <Ionicons name="pencil" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>EDIT</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity accessibilityRole="button" onPress={() => openSafeUrl(webLoginUrl)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => { setRemark(selectedProfile.student.reportRemark || ''); setRemarkNote(''); setRemarkOpen(true); }} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                      <Ionicons name="chatbox-ellipses" size={16} color={colors.p} />
+                      <Text style={[styles.actionBtnText, { color: colors.p }]}>REMARK</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => selectedProfile.links?.report ? openDoc(`${WEB_URL}${selectedProfile.links.report}`, 'Report card') : notify('Not available', 'Open this student once online to load the report.')} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="document-text" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>REPORT</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity accessibilityRole="button" onPress={() => openSafeUrl(webLoginUrl)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => selectedProfile.links?.feeSummary ? openDoc(`${WEB_URL}${selectedProfile.links.feeSummary}`, 'Fee summary') : notify('Not available', 'Open this student once online to load the fee summary.')} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name="receipt" size={16} color={colors.p} />
                       <Text style={[styles.actionBtnText, { color: colors.p }]}>FEES</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => waMessage(selectedProfile.student, 'fee')} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                      <Ionicons name="logo-whatsapp" size={16} color="#16a34a" />
+                      <Text style={[styles.actionBtnText, { color: colors.p }]}>FEE MSG</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => waMessage(selectedProfile.student, 'absent')} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                      <Ionicons name="logo-whatsapp" size={16} color="#16a34a" />
+                      <Text style={[styles.actionBtnText, { color: colors.p }]}>ABSENT MSG</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => waMessage(selectedProfile.student, 'marks')} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
+                      <Ionicons name="logo-whatsapp" size={16} color="#16a34a" />
+                      <Text style={[styles.actionBtnText, { color: colors.p }]}>MARKS MSG</Text>
                     </TouchableOpacity>
                     <TouchableOpacity accessibilityRole="button" onPress={() => handleToggleActive(selectedProfile.student)} style={[styles.actionBtn, { borderColor: colors.b, backgroundColor: isDark ? colors.bg2 : '#ffffff' }]}>
                       <Ionicons name={selectedProfile.student.isActive === false ? 'play' : 'pause'} size={16} color={selectedProfile.student.isActive === false ? colors.lt : colors.pt} />
@@ -359,15 +420,15 @@ export default function StudentsScreen() {
                 <View style={styles.statsGrid}>
                   <GlassCard style={styles.statBox}>
                     <Text style={[styles.statLabel, { color: colors.fdd }]}>ATTENDANCE</Text>
-                    <Text style={[styles.statValue, { color: colors.fg }]}>{selectedProfile.attendancePercentage}%</Text>
+                    <Text style={[styles.statValue, { color: colors.fg }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{selectedProfile.attendancePercentage}%</Text>
                   </GlassCard>
                   <GlassCard style={styles.statBox}>
                     <Text style={[styles.statLabel, { color: colors.fdd }]}>POINTS</Text>
-                    <Text style={[styles.statValue, { color: colors.lt }]}>{Math.trunc(selectedProfile.student.points || 0)}</Text>
+                    <Text style={[styles.statValue, { color: colors.lt }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>{Math.trunc(selectedProfile.student.points || 0)}</Text>
                   </GlassCard>
                   <GlassCard style={styles.statBox}>
                     <Text style={[styles.statLabel, { color: colors.fdd }]}>RANK</Text>
-                    <Text style={[styles.statValue, { color: colors.fg }]}>#{selectedProfile.studentRank}</Text>
+                    <Text style={[styles.statValue, { color: colors.fg }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>#{selectedProfile.studentRank}</Text>
                   </GlassCard>
                 </View>
 
@@ -399,7 +460,7 @@ export default function StudentsScreen() {
                     <GlassCard key={idx} style={styles.logCard}>
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.logTitle, { color: colors.pt }]}>Fee for {fee.month}</Text>
-                        <Text style={[styles.logSub, { color: colors.fdd }]}>{fee.method} • {new Date(fee.datePaid).toLocaleDateString()}</Text>
+                        <Text style={[styles.logSub, { color: colors.fdd }]}>{fee.method} • {new Date(fee.datePaid).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</Text>
                       </View>
                       <Text style={[styles.logValue, { color: colors.lt }]}>₹{fee.amount}</Text>
                     </GlassCard>
@@ -411,6 +472,16 @@ export default function StudentsScreen() {
         </View>
       </Modal>
 
+      {/* Report-card remark */}
+      <FormSheet visible={remarkOpen} title="Report-card remark" onClose={() => setRemarkOpen(false)}
+        footer={<PremiumButton title="SAVE REMARK" onPress={saveRemark} loading={remarkBusy} />}>
+        <Text style={{ fontFamily: 'Inter_500Medium', fontSize: 13, color: colors.fdd, marginBottom: 12 }}>Two short lines for the parent, printed on {selectedProfile?.student?.studentName ? selectedProfile.student.studentName + "'s" : 'the'} report card.</Text>
+        <FieldLabel>{`REMARK (${remark.length}/320)`}</FieldLabel>
+        <GlassInput value={remark} onChangeText={(t: string) => setRemark(t.slice(0, 320))} multiline numberOfLines={4} placeholder="Draft one, edit it, then save." style={{ minHeight: 100, textAlignVertical: 'top' }} />
+        {remarkNote ? <Text style={{ fontFamily: 'Inter_500Medium', fontSize: 12, color: colors.fdd, marginTop: 8 }}>{remarkNote}</Text> : null}
+        <PremiumButton title="DRAFT FOR ME" onPress={draftRemark} loading={remarkBusy} style={{ marginTop: 12 }} />
+      </FormSheet>
+
       {/* Add Student Modal */}
       <FormSheet
         visible={showModal}
@@ -418,6 +489,18 @@ export default function StudentsScreen() {
         onClose={() => setShowModal(false)}
         footer={<PremiumButton title={isEditing ? 'SAVE CHANGES' : 'REGISTER STUDENT'} onPress={handleSaveStudent} loading={saving} />}
       >
+        {!isEditing ? (
+          <FormSection title="Batch" hint="Required">
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {batches.filter((b: any) => b.isActive !== false).map((b: any) => (
+                <TouchableOpacity key={b._id} accessibilityRole="button" accessibilityState={{ selected: formBatch === b._id }} onPress={() => setFormBatch(b._id)}
+                  style={[styles.batchPill, { minHeight: 44, justifyContent: 'center', backgroundColor: colors.bgc, borderColor: colors.b }, formBatch === b._id && { backgroundColor: colors.pm, borderColor: colors.pm }]}>
+                  <Text style={[styles.batchPillText, { color: colors.fdd }, formBatch === b._id && { color: '#fff' }]}>{b.name}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </FormSection>
+        ) : null}
         <FormSection title="Who" hint="Required">
           <FieldLabel required>Full name</FieldLabel>
           <GlassInput value={studentName} onChangeText={setStudentName} placeholder="e.g. John Doe" returnKeyType="next" />

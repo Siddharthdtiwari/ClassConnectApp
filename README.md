@@ -41,3 +41,13 @@ Always run `npm run brand -- <id>` before starting or building for that client. 
 ## Notes
 - The app signs in with the same ID and password as the client's website.
 - Android package ids must be unique per client and cannot change after the first store release.
+
+## Hourly "anything new?" check on Android (native patch)
+
+The live Tuition Hub app wakes up hourly to look for new notices/fees/scores while closed. `expo prebuild` regenerates `android/`, so
+this part is added by hand afterwards: see `native-patches/README.txt`. Copy the two `.kt` files into
+`android/app/src/main/java/<your package path>/`, change the first line (`package ...`) to the client's Android package, and follow the
+manifest and `MainApplication.kt` steps in that file. Skip this and everything else still works; only the closed-app check is missing.
+The headless task is registered in `index.js` as `TuitionHubCheck` (keep the name, the Kotlin file refers to it).
+
+Release signing: set `CLASSCONNECT_KEYSTORE_PROPS` to the client's `keystore.properties` (kept outside git) so a new APK installs over the old one.

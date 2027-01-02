@@ -8,7 +8,9 @@ import GlassCard from '../../components/GlassCard';
 import { useTheme } from '../../context/ThemeContext';
 import { notify } from '../../utils/notify';
 import { cget } from '../../api/cache';
-import { ScrollHint } from '../../components/ui';
+import { ScrollHint, ScreenHeader, HeaderButton, ScreenSkeleton } from '../../components/ui';
+import DateField from '../../components/DateField';
+import { todayIST } from '../../utils/ist';
 
 export default function BulkFeesScreen() {
   const router = useRouter();
@@ -20,7 +22,7 @@ export default function BulkFeesScreen() {
   const [feeMatrix, setFeeMatrix] = useState<Record<string, Record<string, any>>>({});
   const [hasChanges, setHasChanges] = useState(false);
   const [globalMethod, setGlobalMethod] = useState('UPI');
-  const [globalDate, setGlobalDate] = useState(new Date(Date.now() + 19800000).toISOString().split('T')[0]);
+  const [globalDate, setGlobalDate] = useState(todayIST());
   const { colors, isDark } = useTheme();
 
   const fetchBulkFees = async () => {
@@ -28,7 +30,7 @@ export default function BulkFeesScreen() {
       setLoading(true);
       const res = await cget(`/teacher/bulk_fees`);
       setData(res.data);
-      setFeeMatrix(res.data.feeMap || {});
+      setFeeMatrix(JSON.parse(JSON.stringify(res.data.feeMap || {}))); // a separate copy, so editing never changes the saved original
       setHasChanges(false);
     } catch (err) {
       console.error(err);
@@ -44,24 +46,22 @@ export default function BulkFeesScreen() {
 
   const updateCell = (studentId: string, month: string, field: string, value: string) => {
     setFeeMatrix(prev => {
-      const newMatrix = { ...prev };
-      if (!newMatrix[studentId]) newMatrix[studentId] = {};
-      if (!newMatrix[studentId][month]) newMatrix[studentId][month] = {};
-      
-      newMatrix[studentId][month][field] = value;
-      
+      const cell = { ...(prev[studentId]?.[month] || {}), [field]: value };
       // Auto-fill method and date if amount is typed and they are empty
       if (field === 'amount' && value) {
-        if (!newMatrix[studentId][month].method) newMatrix[studentId][month].method = globalMethod;
-        if (!newMatrix[studentId][month].datePaid) newMatrix[studentId][month].datePaid = globalDate;
+        if (!cell.method) cell.method = globalMethod;
+        if (!cell.datePaid) cell.datePaid = globalDate;
       }
-      
-      return newMatrix;
+      return { ...prev, [studentId]: { ...(prev[studentId] || {}), [month]: cell } };
     });
     setHasChanges(true);
   };
 
+  const ymd = (v: any) => { const t = String(v || ''); if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t; const d = new Date(v); return isNaN(+d) ? t : d.toISOString().split('T')[0]; };
+
   const handleSave = async () => {
+    const badDate = data.students.some((st: any) => data.months.some((m: string) => { const cur = feeMatrix[st.studentId]?.[m]; return cur?.amount && !/^\d{4}-\d{2}-\d{2}$/.test(ymd(cur.datePaid)); }));
+    if (badDate) { notify('Check the dates', 'Every payment needs a date written as YYYY-MM-DD, for example 2026-06-01.'); return; }
     setSaving(true);
     try {
       const updates: any[] = [];
@@ -88,7 +88,7 @@ export default function BulkFeesScreen() {
           }
           
           // Check if added/modified
-          if (current.amount && (!original || original.amount !== Number(current.amount) || original.method !== current.method || new Date(original.datePaid).toISOString().split('T')[0] !== current.datePaid)) {
+          if (current.amount && (!original || original.amount !== Number(current.amount) || original.method !== current.method || ymd(original.datePaid) !== ymd(current.datePaid))) {
             updates.push({
               studentId: student.studentId,
               studentName: student.studentName,
@@ -104,6 +104,17 @@ export default function BulkFeesScreen() {
       });
 
       if (updates.length > 0) {
+        // Emptying a box removes a real payment and its receipt, so ask first and say how many.
+        const removals = updates.filter((u: any) => u.deleteAction).length;
+        if (removals > 0) {
+          const ok = await new Promise<boolean>((resolve) => Alert.alert(
+            'Delete payments?',
+            `This will delete ${removals} payment${removals === 1 ? '' : 's'} and ${removals === 1 ? 'its receipt' : 'their receipts'}.`,
+            [{ text: 'Cancel', style: 'cancel', onPress: () => resolve(false) }, { text: 'Delete', style: 'destructive', onPress: () => resolve(true) }],
+            { cancelable: true, onDismiss: () => resolve(false) },
+          ));
+          if (!ok) { setSaving(false); return; }
+        }
         await client.post('/teacher/bulk_save', { updates });
         notify('Success', 'Bulk fees saved!');
         fetchBulkFees();
@@ -118,28 +129,11 @@ export default function BulkFeesScreen() {
     }
   };
 
-  if (loading && !data) {
-    return <View style={[styles.center, { backgroundColor: 'transparent' }]}><ActivityIndicator size="large" color={colors.p} /></View>;
-  }
+  if (loading && !data) return <ScreenSkeleton />;
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <View style={[styles.header, { backgroundColor: isDark ? colors.bg2 : '#fff', borderBottomColor: colors.b }]}>
-        <TouchableOpacity accessibilityRole="button" onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color={colors.fg} />
-        </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: colors.fg }]}>Bulk Fees</Text>
-          <Text style={[styles.subtitle, { color: colors.fdd }]}>Matrix Payments Ledger</Text>
-        </View>
-        <TouchableOpacity accessibilityRole="button" 
-          onPress={handleSave} 
-          disabled={!hasChanges || saving}
-          style={[styles.saveBtn, { backgroundColor: colors.pm }, (!hasChanges || saving) && { opacity: 0.5 }]}
-        >
-          {saving ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.saveBtnText}>Commit</Text>}
-        </TouchableOpacity>
-      </View>
+      <ScreenHeader eyebrow="Matrix payments ledger" title="Bulk Fees" right={<HeaderButton label={saving ? 'Saving' : 'Save'} onPress={() => { if (hasChanges && !saving) handleSave(); }} />} />
 
       <View style={[styles.controlsBar, { borderBottomColor: colors.b }]}>
         <GlassCard style={[styles.controlBox, { padding: 12 }]} intensity={isDark ? 30 : 10}>
@@ -154,7 +148,7 @@ export default function BulkFeesScreen() {
         </GlassCard>
         <GlassCard style={[styles.controlBox, { padding: 12 }]} intensity={isDark ? 30 : 10}>
           <Text style={[styles.controlLabel, { color: colors.fdd }]}>DEFAULT DATE</Text>
-          <TextInput style={[styles.dateInput, { color: colors.fg, borderBottomColor: colors.b }]} value={globalDate} onChangeText={setGlobalDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.fdd} />
+          <DateField label="Default date" value={globalDate} onChange={setGlobalDate} placeholder="Pick a date" />
         </GlassCard>
       </View>
 
@@ -208,7 +202,7 @@ export default function BulkFeesScreen() {
                         />
                         <TextInput
                           style={[styles.dateCellInput, { color: colors.fdd }]}
-                          value={cellData.datePaid ? new Date(cellData.datePaid).toISOString().split('T')[0] : ''}
+                          value={cellData.datePaid ? ymd(cellData.datePaid) : ''}
                           onChangeText={(val) => updateCell(student.studentId, month, 'datePaid', val)}
                           placeholder="Date"
                           placeholderTextColor={colors.fdd}

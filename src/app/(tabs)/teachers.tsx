@@ -124,7 +124,7 @@ export default function TeachersScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: 'transparent' }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 100 }} refreshControl={<RefreshControl refreshing={refreshing} colors={[colors.p]} onRefresh={() => { setRefreshing(true); fetchTeachers(); }} />}>
         
         {/* Header Banner */}
         <ScreenHeader eyebrow="Add or edit co-teachers" title="Teachers" right={<HeaderButton label="+ Add" onPress={openAddModal} />} />
@@ -144,7 +144,8 @@ export default function TeachersScreen() {
               </View>
               <View style={{ flex: 1, paddingLeft: 12 }}>
                 <Text style={[styles.teacherName, { color: colors.fg }]}>{t.teacherName || t.name}</Text>
-                <Text style={[styles.teacherEmail, { color: colors.fdd }]}>{t.email}</Text>
+                <Text style={[styles.teacherEmail, { color: colors.fdd }]} numberOfLines={1}>{t.email}</Text>
+                {Array.isArray(t.subjects) && t.subjects.length ? <Text style={[styles.teacherEmail, { color: colors.pt }]} numberOfLines={1}>{t.subjects.join(', ')}</Text> : null}
               </View>
               <RowIcon name="pencil" size={20} color={colors.fdd} label="Edit" onPress={() => openEditModal(t)} />
               <RowIcon name="trash" size={20} color={colors.rt} label="Delete" onPress={() => handleDeleteTeacher(t._id)} />
